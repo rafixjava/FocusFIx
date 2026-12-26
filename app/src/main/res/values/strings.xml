@@ -1,0 +1,104 @@
+<resources>
+    <string name="app_name">FocusLock</string>
+
+    <!-- Onboarding -->
+    <string name="onboarding_welcome_title">Take back your focus</string>
+    <string name="onboarding_welcome_body">FocusLock tracks daily app time strictly on your phone and helps stop doomscrolling. No accounts, no cloud, no internet access.</string>
+    <string name="onboarding_get_started">Get started</string>
+    <string name="onboarding_skip_for_now">Not now</string>
+    <string name="onboarding_agree">Agree</string>
+    <string name="onboarding_continue">Continue</string>
+    <string name="onboarding_done">Open Monitor</string>
+    <string name="onboarding_step_label">Step %1$d of %2$d</string>
+    <string name="onboarding_granted_badge">Granted</string>
+    <string name="onboarding_optional_badge">Optional</string>
+    <string name="onboarding_required_badge">Required</string>
+    <string name="onboarding_hero_cd">Illustration of a calm smartphone resting beside an hourglass and sage leaves</string>
+
+    <string name="perm_usage_title">Usage Access</string>
+    <string name="perm_usage_summary">Lets FocusLock read which app is on screen and how long it has been used today using Android\'s UsageStatsManager.</string>
+    <string name="perm_usage_why">Why we need it: FocusLock uses this instead of AccessibilityService. All usage events stay inside this device and are never transmitted.</string>
+    <string name="perm_usage_action">Open Usage Access settings</string>
+
+    <string name="perm_overlay_title">Display over other apps</string>
+    <string name="perm_overlay_summary">Allows FocusLock to display a full-screen pause screen with a Go Home button when a daily app limit is reached.</string>
+    <string name="perm_overlay_why">Why we need it: Without this, FocusLock can track usage and send warnings, and the Phase 2 blocking overlay will be ready once granted.</string>
+    <string name="perm_overlay_action">Open Display overlay settings</string>
+
+    <string name="perm_notif_title">Notifications</string>
+    <string name="perm_notif_summary">Keeps the active monitoring service visible to you and delivers gentle warnings before a daily limit is reached.</string>
+    <string name="perm_notif_why">Why we need it: Android requires a visible notification while FocusLock checks the foreground app while your screen is on.</string>
+    <string name="perm_notif_action">Allow notifications</string>
+
+    <string name="perm_battery_title">Battery optimization</string>
+    <string name="perm_battery_summary">Aggressive battery savers can pause monitoring in the background. Setting FocusLock to Unrestricted keeps tracking reliable.</string>
+    <string name="perm_battery_tip_unrestricted">Unrestricted — FocusLock can monitor reliably while your screen is on and pauses when it turns off.</string>
+    <string name="perm_battery_tip_optimized">Optimized — some phones may stop the monitor after a few minutes. Tap below and choose Unrestricted or Don\'t optimize.</string>
+    <string name="perm_battery_action">Open battery settings</string>
+
+    <!-- Foreground Service & Notifications -->
+    <string name="notif_channel_monitor_name">Focus Monitoring</string>
+    <string name="notif_channel_monitor_desc">Shows when FocusLock is actively checking app usage while the screen is on.</string>
+    <string name="notif_monitor_title">FocusLock is monitoring</string>
+    <string name="notif_monitor_active_app">Tracking: %1$s • %2$s today</string>
+    <string name="notif_monitor_idle">Monitoring foreground apps while screen is on</string>
+    <string name="notif_monitor_permission_needed">Usage Access needed to track apps</string>
+    <string name="notif_monitor_stop_action">Pause</string>
+
+    <!-- Monitor Home (Phase 1) -->
+    <string name="phase_badge_1">Phase 1 • Usage Tracking</string>
+    <string name="nav_monitor">Monitor</string>
+    <string name="nav_health">Permissions</string>
+    <string name="monitor_title">FocusLock</string>
+    <string name="monitor_subtitle">Live on-device usage tracker</string>
+    <string name="monitor_service_running">Monitoring active</string>
+    <string name="monitor_service_paused">Monitoring paused</string>
+    <string name="monitor_service_hint_on">Checks once per second while screen is on. Pauses automatically when screen turns off.</string>
+    <string name="monitor_service_hint_off">Turn on to track the foreground app and measure daily time.</string>
+    <string name="monitor_toggle_on">Pause monitor</string>
+    <string name="monitor_toggle_off">Start monitor</string>
+    <string name="monitor_now_foreground">Current foreground app</string>
+    <string name="monitor_no_foreground">Open another app and switch back to see live detection</string>
+    <string name="monitor_total_today">Tracked today</string>
+    <string name="monitor_reset_countdown">Resets in %1$s</string>
+    <string name="monitor_apps_today_title">Today\'s app usage</string>
+    <string name="monitor_refresh_cd">Refresh usage statistics</string>
+    <string name="monitor_empty_title">No usage recorded yet</string>
+    <string name="monitor_empty_body">Grant Usage Access, start monitoring, and open a few apps. Usage appears here automatically from UsageStatsManager.</string>
+    <string name="monitor_perm_missing_title">Usage Access is turned off</string>
+    <string name="monitor_perm_missing_body">FocusLock cannot read foreground apps without Usage Access. Tap below to review permissions.</string>
+    <string name="monitor_open_health">Review permissions</string>
+    <string name="monitor_protected_badge">Protected</string>
+    <string name="monitor_protected_note">Never blocked: launcher, Phone, Settings, SMS, emergency apps, and FocusLock.</string>
+    <string name="monitor_last_updated">Updated %1$s</string>
+    <string name="monitor_events_count">%1$d events</string>
+    <string name="monitor_elapsed_label">Midnight reset</string>
+    <string name="monitor_privacy_chip">100% on-device</string>
+    <string name="monitor_theme_toggle_cd">Toggle dark mode</string>
+    <string name="monitor_show_protected">Show protected apps</string>
+
+    <!-- Health Screen -->
+    <string name="health_title">Permission Health</string>
+    <string name="health_subtitle">All checks run locally on your device</string>
+    <string name="health_all_good_title">All permissions ready</string>
+    <string name="health_all_good_body">FocusLock has everything it needs to track usage now and display blocking overlays in Phase 2.</string>
+    <string name="health_attention_title">%1$d permission needs attention</string>
+    <string name="health_attention_title_plural">%1$d permissions need attention</string>
+    <string name="health_attention_body">Missing permissions never crash FocusLock, but some features pause until re-enabled.</string>
+    <string name="health_status_granted">Granted</string>
+    <string name="health_status_missing">Not granted</string>
+    <string name="health_status_unrestricted">Unrestricted</string>
+    <string name="health_status_optimized">Optimized</string>
+    <string name="health_fix_action">Fix</string>
+    <string name="health_recheck_action">Re-check status</string>
+    <string name="health_rerun_onboarding">Review permission guide</string>
+    <string name="health_diagnostics_title">Engine status</string>
+    <string name="health_last_boot_reset">Last day key: %1$s</string>
+    <string name="health_timezone_label">Time zone: %1$s</string>
+    <string name="health_service_state">Service: %1$s</string>
+    <string name="health_state_running">Running (screen-aware)</string>
+    <string name="health_state_stopped">Stopped</string>
+    <string name="health_protected_count">Protected system apps detected: %1$d</string>
+    <string name="health_privacy_note">No INTERNET permission • Zero network calls</string>
+    <string name="health_notif_not_needed">Not required below Android 13 (allowed by default).</string>
+</resources>

@@ -1,0 +1,6 @@
+{
+  "name": "FocusLock",
+  "description": "On-device app blocker and screen-time limit manager that reduces doomscrolling without internet access, ads, or accounts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
