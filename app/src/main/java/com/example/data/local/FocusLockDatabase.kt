@@ -9,6 +9,7 @@ import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
+import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Relation
 import androidx.room.Room
@@ -31,7 +32,7 @@ data class DailyUsageEntity(
 
 @Entity(tableName = "app_limits")
 data class AppLimitEntity(
-    @androidx.room.PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
     val name: String,
     val isGroup: Boolean,
     val dailyLimitMs: Long,
@@ -71,6 +72,48 @@ data class WarningEventEntity(
     val sentAtEpochMs: Long,
 )
 
+@Entity(tableName = "schedules")
+data class ScheduleEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val name: String,
+    val kind: String,
+    val daysOfWeekMask: Int,
+    val startMinutesOfDay: Int,
+    val endMinutesOfDay: Int,
+    val isPaused: Boolean = false,
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+)
+
+@Entity(
+    tableName = "schedule_members",
+    primaryKeys = ["scheduleId", "packageName"],
+    foreignKeys = [
+        ForeignKey(
+            entity = ScheduleEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["scheduleId"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [
+        Index(value = ["scheduleId"]),
+        Index(value = ["packageName"]),
+    ],
+)
+data class ScheduleMemberEntity(
+    val scheduleId: Long,
+    val packageName: String,
+)
+
+@Entity(tableName = "strict_mode_reasons")
+data class StrictModeReasonEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val actionKind: String,
+    val targetName: String,
+    val reason: String,
+    val createdAtEpochMs: Long,
+)
+
 data class AppLimitWithMembers(
     @Embedded val limit: AppLimitEntity,
     @Relation(
@@ -78,6 +121,15 @@ data class AppLimitWithMembers(
         entityColumn = "limitId",
     )
     val members: List<LimitMemberEntity>,
+)
+
+data class ScheduleWithMembers(
+    @Embedded val schedule: ScheduleEntity,
+    @Relation(
+        parentColumn = "id",
+        entityColumn = "scheduleId",
+    )
+    val members: List<ScheduleMemberEntity>,
 )
 
 @Dao
@@ -170,20 +222,94 @@ interface WarningEventDao {
     suspend fun deleteAll()
 }
 
+@Dao
+interface ScheduleDao {
+    @Transaction
+    @Query("SELECT * FROM schedules ORDER BY createdAtEpochMs DESC")
+    suspend fun getAllSchedulesWithMembers(): List<ScheduleWithMembers>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSchedule(schedule: ScheduleEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMembers(members: List<ScheduleMemberEntity>)
+
+    @Query("DELETE FROM schedule_members WHERE scheduleId = :scheduleId")
+    suspend fun deleteMembersForSchedule(scheduleId: Long)
+
+    @Query("UPDATE schedules SET isPaused = :isPaused WHERE id = :scheduleId")
+    suspend fun setPaused(scheduleId: Long, isPaused: Boolean)
+
+    @Query("DELETE FROM schedules WHERE id = :scheduleId")
+    suspend fun deleteScheduleById(scheduleId: Long)
+
+    @Query("DELETE FROM schedules")
+    suspend fun deleteAllSchedules()
+
+    @Transaction
+    suspend fun saveScheduleWithMembers(
+        scheduleId: Long,
+        name: String,
+        kind: String,
+        daysOfWeekMask: Int,
+        startMinutesOfDay: Int,
+        endMinutesOfDay: Int,
+        isPaused: Boolean,
+        packageNames: List<String>,
+        createdAtEpochMs: Long,
+    ): Long {
+        val savedId = insertSchedule(
+            ScheduleEntity(
+                id = scheduleId,
+                name = name,
+                kind = kind,
+                daysOfWeekMask = daysOfWeekMask,
+                startMinutesOfDay = startMinutesOfDay,
+                endMinutesOfDay = endMinutesOfDay,
+                isPaused = isPaused,
+                createdAtEpochMs = createdAtEpochMs,
+            ),
+        )
+        deleteMembersForSchedule(savedId)
+        val distinctPackages = packageNames.distinct().filter { it.isNotBlank() }
+        if (distinctPackages.isNotEmpty()) {
+            insertMembers(distinctPackages.map { ScheduleMemberEntity(savedId, it) })
+        }
+        return savedId
+    }
+}
+
+@Dao
+interface StrictModeReasonDao {
+    @Query("SELECT COUNT(*) FROM strict_mode_reasons")
+    suspend fun count(): Int
+
+    @Insert
+    suspend fun insert(entry: StrictModeReasonEntity)
+
+    @Query("DELETE FROM strict_mode_reasons")
+    suspend fun deleteAll()
+}
+
 @Database(
     entities = [
         DailyUsageEntity::class,
         AppLimitEntity::class,
         LimitMemberEntity::class,
         WarningEventEntity::class,
+        ScheduleEntity::class,
+        ScheduleMemberEntity::class,
+        StrictModeReasonEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class FocusLockDatabase : RoomDatabase() {
     abstract fun dailyUsageDao(): DailyUsageDao
     abstract fun limitDao(): LimitDao
     abstract fun warningEventDao(): WarningEventDao
+    abstract fun scheduleDao(): ScheduleDao
+    abstract fun strictModeReasonDao(): StrictModeReasonDao
 
     companion object {
         const val DATABASE_NAME = "focuslock.db"
@@ -232,13 +358,59 @@ abstract class FocusLockDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `schedules` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `kind` TEXT NOT NULL,
+                        `daysOfWeekMask` INTEGER NOT NULL,
+                        `startMinutesOfDay` INTEGER NOT NULL,
+                        `endMinutesOfDay` INTEGER NOT NULL,
+                        `isPaused` INTEGER NOT NULL,
+                        `createdAtEpochMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `schedule_members` (
+                        `scheduleId` INTEGER NOT NULL,
+                        `packageName` TEXT NOT NULL,
+                        PRIMARY KEY(`scheduleId`, `packageName`),
+                        FOREIGN KEY(`scheduleId`) REFERENCES `schedules`(`id`) ON DELETE CASCADE
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_schedule_members_scheduleId` ON `schedule_members` (`scheduleId`)",
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_schedule_members_packageName` ON `schedule_members` (`packageName`)",
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `strict_mode_reasons` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `actionKind` TEXT NOT NULL,
+                        `targetName` TEXT NOT NULL,
+                        `reason` TEXT NOT NULL,
+                        `createdAtEpochMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent(),
+                )
+            }
+        }
+
         fun create(context: Context): FocusLockDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 FocusLockDatabase::class.java,
                 DATABASE_NAME,
             )
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
     }
 }

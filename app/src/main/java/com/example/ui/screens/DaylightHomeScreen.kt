@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.HourglassEmpty
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Pause
@@ -105,6 +106,7 @@ fun DaylightHomeScreen(
     modifier: Modifier = Modifier,
     onOpenLimits: (() -> Unit)? = null,
     onEditLimit: ((LimitProgress) -> Unit)? = null,
+    onOpenSchedules: (() -> Unit)? = null,
     isDarkModeActive: Boolean = false,
     forceStatusOverride: HomeScreenStatus? = null,
     skyProgressOverride: Float? = null,
@@ -201,6 +203,18 @@ fun DaylightHomeScreen(
                                         Icon(
                                             imageVector = Icons.Outlined.HourglassEmpty,
                                             contentDescription = "Open daily limits",
+                                            tint = topBarInk,
+                                        )
+                                    }
+                                }
+                                if (onOpenSchedules != null) {
+                                    IconButton(
+                                        onClick = onOpenSchedules,
+                                        modifier = Modifier.testTag("home_schedules_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Schedule,
+                                            contentDescription = "Open schedules",
                                             tint = topBarInk,
                                         )
                                     }
@@ -315,6 +329,15 @@ fun DaylightHomeScreen(
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 },
+                            )
+                        }
+
+                        engine.activeSchedules.firstOrNull()?.let { active ->
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "${active.rule.name} schedule active · Until ${active.endTimeLabel}",
+                                style = DaylightTimeCaption,
+                                color = semantic.twilight,
                             )
                         }
 
@@ -532,6 +555,52 @@ fun DaylightHomeScreen(
                                     modifier = Modifier.padding(start = 76.dp, end = 24.dp),
                                 )
                             }
+                        }
+                    }
+                }
+
+                // 5b. Schedules quick link
+                if (status != HomeScreenStatus.LOADING && onOpenSchedules != null) {
+                    item(key = "schedules_entry") {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        val activeSchedule = engine.activeSchedules.firstOrNull()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onOpenSchedules)
+                                .padding(horizontal = 24.dp, vertical = 14.dp)
+                                .testTag("home_manage_schedules_row"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "Schedules",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.semantics { heading() },
+                                )
+                                Text(
+                                    text = when {
+                                        activeSchedule != null ->
+                                            "${activeSchedule.rule.name} active · Until ${activeSchedule.endTimeLabel}"
+                                        engine.schedules.isEmpty() ->
+                                            "Sleep, study, or custom quiet hours"
+                                        else ->
+                                            "${engine.schedules.count { !it.isPaused }} active"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (activeSchedule != null) semantic.twilight else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Text(
+                                text = if (engine.schedules.isEmpty()) "Set up" else "Manage",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = semantic.twilight,
+                            )
                         }
                     }
                 }

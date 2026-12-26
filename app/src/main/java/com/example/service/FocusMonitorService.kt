@@ -219,6 +219,8 @@ class FocusMonitorService : Service() {
                         appLabel = appLabel,
                         millisUntilReset = decision.millisUntilReset,
                         triggeredRuleName = decision.triggeredRuleName,
+                        sourceKind = decision.sourceKind,
+                        endsLabel = decision.endsLabel,
                     ),
                 )
                 if (!shown) {

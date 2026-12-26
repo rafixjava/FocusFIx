@@ -7,7 +7,11 @@ import com.example.data.local.DailyUsageDao
 import com.example.data.local.DailyUsageEntity
 import com.example.data.local.FocusPreferences
 import com.example.data.local.LimitDao
+import com.example.data.local.ScheduleDao
+import com.example.data.local.ScheduleWithMembers
 import com.example.data.local.StoredPreferences
+import com.example.data.local.StrictModeReasonDao
+import com.example.data.local.StrictModeReasonEntity
 import com.example.data.local.ThemeMode
 import com.example.data.local.WarningEventDao
 import com.example.data.local.WarningEventEntity
@@ -23,6 +27,10 @@ import com.example.domain.LimitEvaluationEngine
 import com.example.domain.LimitRule
 import com.example.domain.MonitorEngineState
 import com.example.domain.PermissionHealthState
+import com.example.domain.ScheduleEngine
+import com.example.domain.ScheduleKind
+import com.example.domain.ScheduleRule
+import com.example.domain.StrictActionKind
 import com.example.domain.WarningTrigger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -39,6 +47,8 @@ class FocusRepository(
     private val dailyUsageDao: DailyUsageDao,
     private val limitDao: LimitDao,
     private val warningEventDao: WarningEventDao,
+    private val scheduleDao: ScheduleDao,
+    private val strictModeReasonDao: StrictModeReasonDao,
     private val preferences: FocusPreferences,
     val permissionChecker: PermissionHealthChecker,
     val installedAppsProvider: InstalledAppsProvider,
@@ -144,6 +154,74 @@ class FocusRepository(
     suspend fun deleteLimit(limitId: Long) = withContext(Dispatchers.IO) {
         limitDao.deleteLimitById(limitId)
         refreshUsageSnapshot(forcePersist = true)
+    }
+
+    suspend fun saveSchedule(
+        scheduleId: Long = 0L,
+        name: String,
+        kind: ScheduleKind,
+        daysOfWeekMask: Int,
+        startMinutesOfDay: Int,
+        endMinutesOfDay: Int,
+        isPaused: Boolean,
+        packageNames: List<String>,
+        createdAtEpochMs: Long = System.currentTimeMillis(),
+    ): Long = withContext(Dispatchers.IO) {
+        val policy = installedAppsProvider.getProtectedPolicy()
+        val allowedPackages = packageNames
+            .asSequence()
+            .filter { it.isNotBlank() && !policy.isProtected(it) }
+            .distinct()
+            .toList()
+        if (allowedPackages.isEmpty() ||
+            daysOfWeekMask == 0 ||
+            !ScheduleEngine.isValidWindow(startMinutesOfDay, endMinutesOfDay)
+        ) {
+            return@withContext -1L
+        }
+        val cleanName = name.trim().ifBlank { kind.displayLabel }
+        val savedId = scheduleDao.saveScheduleWithMembers(
+            scheduleId = scheduleId,
+            name = cleanName,
+            kind = kind.storageValue,
+            daysOfWeekMask = daysOfWeekMask,
+            startMinutesOfDay = startMinutesOfDay,
+            endMinutesOfDay = endMinutesOfDay,
+            isPaused = isPaused,
+            packageNames = allowedPackages,
+            createdAtEpochMs = createdAtEpochMs,
+        )
+        refreshUsageSnapshot(forcePersist = true)
+        savedId
+    }
+
+    suspend fun setSchedulePaused(scheduleId: Long, isPaused: Boolean) = withContext(Dispatchers.IO) {
+        scheduleDao.setPaused(scheduleId, isPaused)
+        refreshUsageSnapshot(forcePersist = true)
+    }
+
+    suspend fun deleteSchedule(scheduleId: Long) = withContext(Dispatchers.IO) {
+        scheduleDao.deleteScheduleById(scheduleId)
+        refreshUsageSnapshot(forcePersist = true)
+    }
+
+    suspend fun setStrictModeEnabled(enabled: Boolean) {
+        preferences.setStrictModeEnabled(enabled)
+    }
+
+    suspend fun recordStrictModeReason(
+        actionKind: StrictActionKind,
+        targetName: String,
+        reason: String,
+    ) = withContext(Dispatchers.IO) {
+        strictModeReasonDao.insert(
+            StrictModeReasonEntity(
+                actionKind = actionKind.storageValue,
+                targetName = targetName,
+                reason = reason.trim(),
+                createdAtEpochMs = System.currentTimeMillis(),
+            ),
+        )
     }
 
     suspend fun markWarningsSent(triggers: List<WarningTrigger>) = withContext(Dispatchers.IO) {
@@ -275,17 +353,27 @@ class FocusRepository(
             zoneId = zoneId,
         )
 
+        val storedSchedules = scheduleDao.getAllSchedulesWithMembers().map { it.toDomainRule() }
+        val activeSchedules = ScheduleEngine.evaluateActiveSchedules(
+            rules = storedSchedules,
+            nowEpochMs = nowWallMs,
+            zoneId = zoneId,
+            policy = policy,
+        )
+        val reasonCount = strictModeReasonDao.count()
+
         val primaryPkg = snapshot?.primaryForegroundPackage
         val primaryLabel = primaryPkg?.let { installedAppsProvider.resolveLabel(it) }
         val millisUntilReset = DayWindowCalculator.millisUntilReset(nowWallMs, zoneId)
-        val decision = BlockDecisionEngine.evaluateLimits(
+        val decision = BlockDecisionEngine.evaluateAll(
             snapshot = snapshot,
             limitProgresses = limitProgresses,
+            activeSchedules = activeSchedules,
             policy = policy,
             isScreenInteractive = screenInteractive,
             hasUsageAccess = health.hasUsageAccess,
             hasOverlayPermission = health.hasOverlayPermission,
-            millisUntilReset = millisUntilReset,
+            millisUntilMidnightReset = millisUntilReset,
         )
         _blockDecision.value = decision
 
@@ -316,6 +404,9 @@ class FocusRepository(
             limitProgresses = limitProgresses.filter { it.rule.id != DEBUG_RULE_ID },
             budgetSummary = budgetSummary,
             sevenDayHistory = sevenDayHistory,
+            schedules = storedSchedules,
+            activeSchedules = activeSchedules,
+            strictModeReasonCount = reasonCount,
         )
         _engineState.value = updated
 
@@ -359,6 +450,8 @@ class FocusRepository(
     suspend fun currentPreferences(): StoredPreferences = preferences.preferencesFlow.first()
 
     suspend fun clearAllLocalData() = withContext(Dispatchers.IO) {
+        scheduleDao.deleteAllSchedules()
+        strictModeReasonDao.deleteAll()
         limitDao.deleteAllLimits()
         warningEventDao.deleteAll()
         dailyUsageDao.deleteAll()
@@ -372,6 +465,18 @@ class FocusRepository(
             millisUntilReset = DayWindowCalculator.millisUntilReset(System.currentTimeMillis(), ZoneId.systemDefault()),
         )
     }
+
+    private fun ScheduleWithMembers.toDomainRule(): ScheduleRule = ScheduleRule(
+        id = schedule.id,
+        name = schedule.name,
+        kind = ScheduleKind.fromStorage(schedule.kind),
+        daysOfWeekMask = schedule.daysOfWeekMask,
+        startMinutesOfDay = schedule.startMinutesOfDay,
+        endMinutesOfDay = schedule.endMinutesOfDay,
+        isPaused = schedule.isPaused,
+        packageNames = members.map { it.packageName }.toSet(),
+        createdAtEpochMs = schedule.createdAtEpochMs,
+    )
 
     private fun AppLimitWithMembers.toDomainRule(): LimitRule = LimitRule(
         id = limit.id,

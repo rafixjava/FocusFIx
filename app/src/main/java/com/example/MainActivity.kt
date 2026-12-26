@@ -43,8 +43,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.ThemeMode
 import com.example.domain.InstalledAppInfo
 import com.example.domain.LimitRule
+import com.example.domain.ScheduleKind
+import com.example.domain.ScheduleRule
+import com.example.domain.StrictActionKind
+import com.example.domain.StrictModeEngine
 import com.example.ui.FocusUiState
 import com.example.ui.FocusViewModel
+import com.example.ui.components.StrictModeDialog
 import com.example.ui.screens.DEBUG_TEST_LIMIT_MS
 import com.example.ui.screens.DaylightHomeScreen
 import com.example.ui.screens.DebugLimitTestScreen
@@ -52,15 +57,25 @@ import com.example.ui.screens.LimitEditorScreen
 import com.example.ui.screens.LimitsScreen
 import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.PermissionHealthScreen
+import com.example.ui.screens.ScheduleEditorScreen
+import com.example.ui.screens.SchedulesScreen
 import com.example.ui.theme.FocusLockTheme
 
 private enum class AppDestination {
     HOME,
     LIMITS,
     LIMIT_EDITOR,
+    SCHEDULES,
+    SCHEDULE_EDITOR,
     SETTINGS,
     DEBUG_OVERLAY_TEST,
 }
+
+private data class PendingStrictChallenge(
+    val actionKind: StrictActionKind,
+    val targetName: String,
+    val onApproved: () -> Unit,
+)
 
 class MainActivity : ComponentActivity() {
 
@@ -145,6 +160,25 @@ class MainActivity : ComponentActivity() {
                         },
                         onToggleLimitPaused = viewModel::setLimitPaused,
                         onDeleteLimit = viewModel::deleteLimit,
+                        onSaveSchedule = { id, name, kind, daysMask, startMin, endMin, isPaused, pkgs, created, done ->
+                            viewModel.saveSchedule(
+                                context = context,
+                                scheduleId = id,
+                                name = name,
+                                kind = kind,
+                                daysOfWeekMask = daysMask,
+                                startMinutesOfDay = startMin,
+                                endMinutesOfDay = endMin,
+                                isPaused = isPaused,
+                                packageNames = pkgs,
+                                createdAtEpochMs = created,
+                                onSaved = done,
+                            )
+                        },
+                        onToggleSchedulePaused = viewModel::setSchedulePaused,
+                        onDeleteSchedule = viewModel::deleteSchedule,
+                        onSetStrictModeEnabled = viewModel::setStrictModeEnabled,
+                        onRecordStrictModeReason = viewModel::recordStrictModeReason,
                         onSelectDebugApp = { app ->
                             viewModel.setDebugTestApp(context, app.packageName, DEBUG_TEST_LIMIT_MS)
                         },
@@ -184,16 +218,57 @@ private fun FocusAppHost(
     ) -> Unit,
     onToggleLimitPaused: (Long, Boolean) -> Unit,
     onDeleteLimit: (Long, () -> Unit) -> Unit,
+    onSaveSchedule: (
+        scheduleId: Long,
+        name: String,
+        kind: ScheduleKind,
+        daysOfWeekMask: Int,
+        startMinutesOfDay: Int,
+        endMinutesOfDay: Int,
+        isPaused: Boolean,
+        packageNames: List<String>,
+        createdAtEpochMs: Long,
+        onDone: () -> Unit,
+    ) -> Unit,
+    onToggleSchedulePaused: (Long, Boolean) -> Unit,
+    onDeleteSchedule: (Long, () -> Unit) -> Unit,
+    onSetStrictModeEnabled: (Boolean) -> Unit,
+    onRecordStrictModeReason: (StrictActionKind, String, String) -> Unit,
     onSelectDebugApp: (InstalledAppInfo) -> Unit,
     onClearDebugApp: () -> Unit,
 ) {
     var destination by rememberSaveable { mutableStateOf(AppDestination.HOME) }
     var editingLimitId by rememberSaveable { mutableStateOf<Long?>(null) }
     var editorReturnTarget by rememberSaveable { mutableStateOf(AppDestination.LIMITS) }
+    var editingScheduleId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var newScheduleKindName by rememberSaveable { mutableStateOf(ScheduleKind.SLEEP.storageValue) }
+    var pendingChallenge by remember { mutableStateOf<PendingStrictChallenge?>(null) }
+
+    val strictModeEnabled = uiState.preferences.strictModeEnabled
 
     val editingRule: LimitRule? = remember(editingLimitId, uiState.engineState.limitProgresses) {
         val id = editingLimitId ?: return@remember null
         uiState.engineState.limitProgresses.firstOrNull { it.rule.id == id }?.rule
+    }
+    val editingSchedule: ScheduleRule? = remember(editingScheduleId, uiState.engineState.schedules) {
+        val id = editingScheduleId ?: return@remember null
+        uiState.engineState.schedules.firstOrNull { it.id == id }
+    }
+    val availableGroups: List<LimitRule> = remember(uiState.engineState.limitProgresses) {
+        uiState.engineState.limitProgresses.map { it.rule }.filter { it.isGroup && it.packageNames.isNotEmpty() }
+    }
+
+    pendingChallenge?.let { challenge ->
+        StrictModeDialog(
+            actionKind = challenge.actionKind,
+            targetName = challenge.targetName,
+            onConfirm = { reason ->
+                onRecordStrictModeReason(challenge.actionKind, challenge.targetName, reason)
+                pendingChallenge = null
+                challenge.onApproved()
+            },
+            onDismiss = { pendingChallenge = null },
+        )
     }
 
     when (destination) {
@@ -212,6 +287,7 @@ private fun FocusAppHost(
                     editorReturnTarget = AppDestination.HOME
                     destination = AppDestination.LIMIT_EDITOR
                 },
+                onOpenSchedules = { destination = AppDestination.SCHEDULES },
                 isDarkModeActive = darkTheme,
             )
         }
@@ -235,7 +311,18 @@ private fun FocusAppHost(
                         editorReturnTarget = AppDestination.LIMITS
                         destination = AppDestination.LIMIT_EDITOR
                     },
-                    onTogglePaused = onToggleLimitPaused,
+                    onTogglePaused = { limitId, pauseNow ->
+                        val rule = uiState.engineState.limitProgresses.firstOrNull { it.rule.id == limitId }?.rule
+                        if (strictModeEnabled && pauseNow && rule != null && !rule.isPaused) {
+                            pendingChallenge = PendingStrictChallenge(
+                                actionKind = StrictActionKind.PAUSE_LIMIT,
+                                targetName = rule.name,
+                                onApproved = { onToggleLimitPaused(limitId, true) },
+                            )
+                        } else {
+                            onToggleLimitPaused(limitId, pauseNow)
+                        }
+                    },
                 )
             }
         }
@@ -252,14 +339,157 @@ private fun FocusAppHost(
                     existingRule = editingRule,
                     installedApps = installedApps,
                     onSave = { id, name, isGroup, limitMs, isPaused, pkgs, created ->
-                        onSaveLimit(id, name, isGroup, limitMs, isPaused, pkgs, created) {
-                            destination = editorReturnTarget
+                        val existing = editingRule
+                        val challengeKind = if (existing != null) {
+                            StrictModeEngine.requiresStrictChallengeForLimitEdit(
+                                strictModeEnabled = strictModeEnabled,
+                                existing = existing,
+                                newDailyLimitMs = limitMs,
+                                newIsPaused = isPaused,
+                                newPackageNames = pkgs.toSet(),
+                            )
+                        } else {
+                            null
+                        }
+                        val commitSave = {
+                            onSaveLimit(id, name, isGroup, limitMs, isPaused, pkgs, created) {
+                                destination = editorReturnTarget
+                            }
+                        }
+                        if (challengeKind != null && existing != null) {
+                            pendingChallenge = PendingStrictChallenge(
+                                actionKind = challengeKind,
+                                targetName = existing.name,
+                                onApproved = commitSave,
+                            )
+                        } else {
+                            commitSave()
                         }
                     },
                     onDelete = if (editingRule != null) {
                         { id ->
-                            onDeleteLimit(id) {
-                                destination = editorReturnTarget
+                            val commitDelete = {
+                                onDeleteLimit(id) {
+                                    destination = editorReturnTarget
+                                }
+                            }
+                            if (strictModeEnabled) {
+                                pendingChallenge = PendingStrictChallenge(
+                                    actionKind = StrictActionKind.DELETE_LIMIT,
+                                    targetName = editingRule.name,
+                                    onApproved = commitDelete,
+                                )
+                            } else {
+                                commitDelete()
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+
+        AppDestination.SCHEDULES -> {
+            BackHandler { destination = AppDestination.HOME }
+            SecondaryScreenScaffold(
+                title = "Schedules",
+                backContentDescription = "Back to Home",
+                onBack = { destination = AppDestination.HOME },
+            ) {
+                SchedulesScreen(
+                    schedules = uiState.engineState.schedules,
+                    activeSchedules = uiState.engineState.activeSchedules,
+                    onAddSchedule = { kind ->
+                        editingScheduleId = null
+                        newScheduleKindName = kind.storageValue
+                        destination = AppDestination.SCHEDULE_EDITOR
+                    },
+                    onEditSchedule = { rule ->
+                        editingScheduleId = rule.id
+                        newScheduleKindName = rule.kind.storageValue
+                        destination = AppDestination.SCHEDULE_EDITOR
+                    },
+                    onTogglePaused = { rule, pauseNow ->
+                        if (strictModeEnabled && pauseNow && !rule.isPaused) {
+                            pendingChallenge = PendingStrictChallenge(
+                                actionKind = StrictActionKind.PAUSE_SCHEDULE,
+                                targetName = rule.name,
+                                onApproved = { onToggleSchedulePaused(rule.id, true) },
+                            )
+                        } else {
+                            onToggleSchedulePaused(rule.id, pauseNow)
+                        }
+                    },
+                )
+            }
+        }
+
+        AppDestination.SCHEDULE_EDITOR -> {
+            BackHandler { destination = AppDestination.SCHEDULES }
+            LaunchedEffect(Unit) { onLoadInstalledApps() }
+            SecondaryScreenScaffold(
+                title = if (editingSchedule == null) "New schedule" else "Edit schedule",
+                backContentDescription = "Cancel editing schedule",
+                onBack = { destination = AppDestination.SCHEDULES },
+            ) {
+                ScheduleEditorScreen(
+                    existingRule = editingSchedule,
+                    initialKind = ScheduleKind.fromStorage(newScheduleKindName),
+                    installedApps = installedApps,
+                    availableGroups = availableGroups,
+                    onSave = { id, name, kind, daysMask, startMin, endMin, isPaused, pkgs, created ->
+                        val existing = editingSchedule
+                        val candidate = ScheduleRule(
+                            id = id,
+                            name = name,
+                            kind = kind,
+                            daysOfWeekMask = daysMask,
+                            startMinutesOfDay = startMin,
+                            endMinutesOfDay = endMin,
+                            isPaused = isPaused,
+                            packageNames = pkgs.toSet(),
+                            createdAtEpochMs = created,
+                        )
+                        val challengeKind = if (existing != null) {
+                            StrictModeEngine.requiresStrictChallengeForScheduleEdit(
+                                strictModeEnabled = strictModeEnabled,
+                                existing = existing,
+                                updated = candidate,
+                            )
+                        } else {
+                            null
+                        }
+                        val commitSave = {
+                            onSaveSchedule(id, name, kind, daysMask, startMin, endMin, isPaused, pkgs, created) {
+                                destination = AppDestination.SCHEDULES
+                            }
+                        }
+                        if (challengeKind != null && existing != null) {
+                            pendingChallenge = PendingStrictChallenge(
+                                actionKind = challengeKind,
+                                targetName = existing.name,
+                                onApproved = commitSave,
+                            )
+                        } else {
+                            commitSave()
+                        }
+                    },
+                    onDelete = if (editingSchedule != null) {
+                        { rule ->
+                            val commitDelete = {
+                                onDeleteSchedule(rule.id) {
+                                    destination = AppDestination.SCHEDULES
+                                }
+                            }
+                            if (strictModeEnabled) {
+                                pendingChallenge = PendingStrictChallenge(
+                                    actionKind = StrictActionKind.DELETE_SCHEDULE,
+                                    targetName = rule.name,
+                                    onApproved = commitDelete,
+                                )
+                            } else {
+                                commitDelete()
                             }
                         }
                     } else {
@@ -285,6 +515,17 @@ private fun FocusAppHost(
                     onRecheck = onRefresh,
                     onReplayOnboarding = onReplayOnboarding,
                     onCycleTheme = onCycleTheme,
+                    onToggleStrictMode = { enable ->
+                        if (!enable && strictModeEnabled) {
+                            pendingChallenge = PendingStrictChallenge(
+                                actionKind = StrictActionKind.DISABLE_STRICT_MODE,
+                                targetName = "Strict mode",
+                                onApproved = { onSetStrictModeEnabled(false) },
+                            )
+                        } else {
+                            onSetStrictModeEnabled(enable)
+                        }
+                    },
                     onOpenDebugTest = if (BuildConfig.DEBUG) {
                         { destination = AppDestination.DEBUG_OVERLAY_TEST }
                     } else {

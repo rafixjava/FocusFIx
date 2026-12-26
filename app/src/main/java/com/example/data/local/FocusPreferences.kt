@@ -28,6 +28,7 @@ data class StoredPreferences(
     val lastTimeZoneId: String = "",
     val debugTestPackage: String? = null,
     val debugTestLimitMs: Long = 0L,
+    val strictModeEnabled: Boolean = false,
 )
 
 enum class ThemeMode(val storageValue: String) {
@@ -53,6 +54,7 @@ class FocusPreferences(private val context: Context) {
         val LAST_TIME_ZONE_ID = stringPreferencesKey("last_time_zone_id")
         val DEBUG_TEST_PACKAGE = stringPreferencesKey("debug_test_package")
         val DEBUG_TEST_LIMIT_MS = longPreferencesKey("debug_test_limit_ms")
+        val STRICT_MODE_ENABLED = booleanPreferencesKey("strict_mode_enabled")
     }
 
     val preferencesFlow: Flow<StoredPreferences> = context.focusLockDataStore.data
@@ -74,6 +76,7 @@ class FocusPreferences(private val context: Context) {
                 lastTimeZoneId = prefs[Keys.LAST_TIME_ZONE_ID] ?: "",
                 debugTestPackage = prefs[Keys.DEBUG_TEST_PACKAGE]?.takeIf { it.isNotBlank() },
                 debugTestLimitMs = prefs[Keys.DEBUG_TEST_LIMIT_MS] ?: 0L,
+                strictModeEnabled = prefs[Keys.STRICT_MODE_ENABLED] ?: false,
             )
         }
 
@@ -113,6 +116,10 @@ class FocusPreferences(private val context: Context) {
                 prefs[Keys.DEBUG_TEST_LIMIT_MS] = limitMs
             }
         }
+    }
+
+    suspend fun setStrictModeEnabled(enabled: Boolean) {
+        context.focusLockDataStore.edit { it[Keys.STRICT_MODE_ENABLED] = enabled }
     }
 
     suspend fun clearAll() {

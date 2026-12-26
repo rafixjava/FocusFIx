@@ -1,17 +1,23 @@
 package com.example.domain
 
+enum class BlockSourceKind {
+    LIMIT,
+    SCHEDULE,
+}
+
 sealed interface BlockDecision {
     /**
-     * Foreground is allowed (either not limited, under limit, protected, on Home,
-     * screen off, midnight reached, or missing required permissions).
+     * Foreground is allowed (not limited/scheduled, under limit, protected, on Home,
+     * screen off, reset reached, or missing required permissions).
      */
     data class Allow(
         val revokedPermissionMessage: String? = null,
     ) : BlockDecision
 
     /**
-     * The given non-protected app has reached or exceeded an active daily limit while
-     * the screen is interactive. The overlay should be shown for [packageName].
+     * The given non-protected app is blocked by an active schedule or used-up daily limit.
+     * [millisUntilReset] holds the countdown until the active block ends (midnight for limits,
+     * schedule end time for schedules, or whichever keeps the app blocked longer on overlap).
      */
     data class Block(
         val packageName: String,
@@ -19,26 +25,16 @@ sealed interface BlockDecision {
         val limitMs: Long,
         val millisUntilReset: Long,
         val triggeredRuleName: String? = null,
+        val sourceKind: BlockSourceKind = BlockSourceKind.LIMIT,
+        val endsLabel: String = "Until midnight reset",
     ) : BlockDecision
 }
 
 /**
- * Pure Kotlin decision engine determining whether the blocking overlay must be shown.
- *
- * Design guarantees:
- * - Never blocks when the screen is off, at/past midnight reset, or if required
- *   permissions are missing (fails safely instead of crashing or trapping the user).
- * - Never blocks protected apps (launcher, Phone, Settings, SMS, emergency, FocusLock).
- * - Evaluates ALL active foreground packages so split-screen cannot bypass a limit.
- * - An app belonging to multiple limits is blocked when ANY one active limit is reached.
- * - Stateless across ticks so reopening a blocked app always triggers Block again,
- *   and switching to Home or an allowed app always returns Allow immediately.
+ * Pure Kotlin decision engine combining daily limits and active schedules.
  */
 object BlockDecisionEngine {
 
-    /**
-     * Evaluates single-app limit maps (used by Phase 2 tests and debug rule fallback).
-     */
     fun evaluate(
         snapshot: UsageSnapshot?,
         limitsByPackageMs: Map<String, Long>,
@@ -65,21 +61,18 @@ object BlockDecisionEngine {
                 isReached = !policy.isProtected(pkg) && limitMs > 0L && usedMs >= limitMs,
             )
         }
-        return evaluateLimits(
+        return evaluateAll(
             snapshot = snapshot,
             limitProgresses = syntheticProgress,
+            activeSchedules = emptyList(),
             policy = policy,
             isScreenInteractive = isScreenInteractive,
             hasUsageAccess = hasUsageAccess,
             hasOverlayPermission = hasOverlayPermission,
-            millisUntilReset = millisUntilReset,
+            millisUntilMidnightReset = millisUntilReset,
         )
     }
 
-    /**
-     * Evaluates full app and group [LimitProgress] rules, blocking an app when ANY
-     * active limit containing it has reached 100%.
-     */
     fun evaluateLimits(
         snapshot: UsageSnapshot?,
         limitProgresses: List<LimitProgress>,
@@ -88,13 +81,35 @@ object BlockDecisionEngine {
         hasUsageAccess: Boolean,
         hasOverlayPermission: Boolean,
         millisUntilReset: Long,
+    ): BlockDecision = evaluateAll(
+        snapshot = snapshot,
+        limitProgresses = limitProgresses,
+        activeSchedules = emptyList(),
+        policy = policy,
+        isScreenInteractive = isScreenInteractive,
+        hasUsageAccess = hasUsageAccess,
+        hasOverlayPermission = hasOverlayPermission,
+        millisUntilMidnightReset = millisUntilReset,
+    )
+
+    fun evaluateAll(
+        snapshot: UsageSnapshot?,
+        limitProgresses: List<LimitProgress>,
+        activeSchedules: List<ActiveScheduleStatus>,
+        policy: ProtectedPackagePolicy,
+        isScreenInteractive: Boolean,
+        hasUsageAccess: Boolean,
+        hasOverlayPermission: Boolean,
+        millisUntilMidnightReset: Long,
     ): BlockDecision {
-        val activeRules = limitProgresses.filter { !it.rule.isPaused && it.rule.dailyLimitMs > 0L && it.rule.packageNames.isNotEmpty() }
-        if (activeRules.isEmpty()) {
+        val activeLimits = limitProgresses.filter {
+            !it.rule.isPaused && it.rule.dailyLimitMs > 0L && it.rule.packageNames.isNotEmpty()
+        }
+        if (activeLimits.isEmpty() && activeSchedules.isEmpty()) {
             return BlockDecision.Allow()
         }
 
-        // Fail safely if permissions are revoked while limits are configured.
+        // Fail safely if permissions are revoked while rules are configured.
         if (!hasUsageAccess) {
             return BlockDecision.Allow(
                 revokedPermissionMessage = "Usage Access was turned off. App blocking is paused.",
@@ -106,12 +121,10 @@ object BlockDecisionEngine {
             )
         }
 
-        // Do not hold an overlay while screen is off or right at/after midnight reset.
-        if (!isScreenInteractive || millisUntilReset <= 0L || snapshot == null) {
+        if (!isScreenInteractive || snapshot == null) {
             return BlockDecision.Allow()
         }
 
-        // Inspect all currently resumed packages (supports split-screen).
         val orderedActive = buildList {
             val primary = snapshot.primaryForegroundPackage
             if (!primary.isNullOrBlank() && primary in snapshot.activeForegroundPackages) {
@@ -124,18 +137,65 @@ object BlockDecisionEngine {
 
         for (pkg in orderedActive) {
             if (policy.isProtected(pkg)) continue
-            // If an app belongs to multiple active limits, block when ANY one is reached.
-            val triggered = activeRules
-                .filter { pkg in it.rule.packageNames && it.isReached }
-                .minByOrNull { if (it.rule.isGroup) 1 else 0 }
 
-            if (triggered != null) {
+            val scheduleMatch = activeSchedules
+                .filter { pkg in it.rule.packageNames && it.millisUntilEnd > 0L }
+                .maxByOrNull { it.millisUntilEnd }
+
+            val limitMatch = if (millisUntilMidnightReset > 0L) {
+                activeLimits
+                    .filter { pkg in it.rule.packageNames && it.isReached }
+                    .minByOrNull { if (it.rule.isGroup) 1 else 0 }
+            } else {
+                null
+            }
+
+            if (scheduleMatch != null && limitMatch != null) {
+                // Report whichever restriction keeps the app blocked longer so the end time is accurate.
+                return if (scheduleMatch.millisUntilEnd >= millisUntilMidnightReset) {
+                    BlockDecision.Block(
+                        packageName = pkg,
+                        usedMs = limitMatch.usedMs,
+                        limitMs = limitMatch.rule.dailyLimitMs,
+                        millisUntilReset = scheduleMatch.millisUntilEnd,
+                        triggeredRuleName = scheduleMatch.rule.name,
+                        sourceKind = BlockSourceKind.SCHEDULE,
+                        endsLabel = "Until ${scheduleMatch.endTimeLabel}",
+                    )
+                } else {
+                    BlockDecision.Block(
+                        packageName = pkg,
+                        usedMs = limitMatch.usedMs,
+                        limitMs = limitMatch.rule.dailyLimitMs,
+                        millisUntilReset = millisUntilMidnightReset,
+                        triggeredRuleName = if (limitMatch.rule.isGroup) limitMatch.rule.name else null,
+                        sourceKind = BlockSourceKind.LIMIT,
+                        endsLabel = "Until midnight reset",
+                    )
+                }
+            }
+
+            if (scheduleMatch != null) {
                 return BlockDecision.Block(
                     packageName = pkg,
-                    usedMs = triggered.usedMs,
-                    limitMs = triggered.rule.dailyLimitMs,
-                    millisUntilReset = millisUntilReset,
-                    triggeredRuleName = if (triggered.rule.isGroup) triggered.rule.name else null,
+                    usedMs = 0L,
+                    limitMs = 0L,
+                    millisUntilReset = scheduleMatch.millisUntilEnd,
+                    triggeredRuleName = scheduleMatch.rule.name,
+                    sourceKind = BlockSourceKind.SCHEDULE,
+                    endsLabel = "Until ${scheduleMatch.endTimeLabel}",
+                )
+            }
+
+            if (limitMatch != null) {
+                return BlockDecision.Block(
+                    packageName = pkg,
+                    usedMs = limitMatch.usedMs,
+                    limitMs = limitMatch.rule.dailyLimitMs,
+                    millisUntilReset = millisUntilMidnightReset,
+                    triggeredRuleName = if (limitMatch.rule.isGroup) limitMatch.rule.name else null,
+                    sourceKind = BlockSourceKind.LIMIT,
+                    endsLabel = "Until midnight reset",
                 )
             }
         }

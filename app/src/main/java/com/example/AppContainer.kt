@@ -36,6 +36,8 @@ class AppContainer(context: Context) {
             dailyUsageDao = database.dailyUsageDao(),
             limitDao = database.limitDao(),
             warningEventDao = database.warningEventDao(),
+            scheduleDao = database.scheduleDao(),
+            strictModeReasonDao = database.strictModeReasonDao(),
             preferences = preferences,
             permissionChecker = permissionChecker,
             installedAppsProvider = installedAppsProvider,

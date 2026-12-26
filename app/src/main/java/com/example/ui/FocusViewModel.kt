@@ -262,6 +262,71 @@ class FocusViewModel(
         }
     }
 
+    fun saveSchedule(
+        context: Context,
+        scheduleId: Long,
+        name: String,
+        kind: com.example.domain.ScheduleKind,
+        daysOfWeekMask: Int,
+        startMinutesOfDay: Int,
+        endMinutesOfDay: Int,
+        isPaused: Boolean,
+        packageNames: List<String>,
+        createdAtEpochMs: Long,
+        onSaved: () -> Unit,
+    ) {
+        viewModelScope.launch {
+            val id = repository.saveSchedule(
+                scheduleId = scheduleId,
+                name = name,
+                kind = kind,
+                daysOfWeekMask = daysOfWeekMask,
+                startMinutesOfDay = startMinutesOfDay,
+                endMinutesOfDay = endMinutesOfDay,
+                isPaused = isPaused,
+                packageNames = packageNames,
+                createdAtEpochMs = createdAtEpochMs,
+            )
+            if (id > 0L && !isPaused) {
+                val health = repository.refreshPermissionHealth()
+                if (health.hasUsageAccess && !repository.engineState.value.isServiceRunning) {
+                    val started = FocusMonitorService.start(context.applicationContext)
+                    repository.setMonitoringEnabled(started)
+                }
+            }
+            onSaved()
+        }
+    }
+
+    fun setSchedulePaused(scheduleId: Long, isPaused: Boolean) {
+        viewModelScope.launch {
+            repository.setSchedulePaused(scheduleId, isPaused)
+        }
+    }
+
+    fun deleteSchedule(scheduleId: Long, onDeleted: () -> Unit) {
+        viewModelScope.launch {
+            repository.deleteSchedule(scheduleId)
+            onDeleted()
+        }
+    }
+
+    fun setStrictModeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setStrictModeEnabled(enabled)
+        }
+    }
+
+    fun recordStrictModeReason(
+        actionKind: com.example.domain.StrictActionKind,
+        targetName: String,
+        reason: String,
+    ) {
+        viewModelScope.launch {
+            repository.recordStrictModeReason(actionKind, targetName, reason)
+        }
+    }
+
     private data class ExtraUiBundle(
         val health: PermissionHealthState,
         val engine: MonitorEngineState,

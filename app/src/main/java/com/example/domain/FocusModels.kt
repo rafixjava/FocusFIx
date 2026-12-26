@@ -62,4 +62,7 @@ data class MonitorEngineState(
         anyLimitReached = false,
     ),
     val sevenDayHistory: List<DailyBarPoint> = emptyList(),
+    val schedules: List<ScheduleRule> = emptyList(),
+    val activeSchedules: List<ActiveScheduleStatus> = emptyList(),
+    val strictModeReasonCount: Int = 0,
 )

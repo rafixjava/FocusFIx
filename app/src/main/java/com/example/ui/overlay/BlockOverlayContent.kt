@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.example.domain.BlockSourceKind
 import com.example.domain.DayWindowCalculator
 import com.example.ui.components.DaylightSkyCanvas
 import com.example.ui.components.RealAppIcon
@@ -45,6 +46,8 @@ data class BlockOverlayUiState(
     val appLabel: String,
     val millisUntilReset: Long,
     val triggeredRuleName: String? = null,
+    val sourceKind: BlockSourceKind = BlockSourceKind.LIMIT,
+    val endsLabel: String = "Until midnight reset",
 )
 
 /**
@@ -62,6 +65,22 @@ fun BlockOverlayContent(
     FocusLockTheme(darkTheme = true) {
         val semantic = LocalFocusSemanticColors.current
         val countdown = DayWindowCalculator.formatCountdown(state.millisUntilReset)
+        val reasonLine = when (state.sourceKind) {
+            BlockSourceKind.SCHEDULE -> if (!state.triggeredRuleName.isNullOrBlank()) {
+                "${state.triggeredRuleName} schedule is active"
+            } else {
+                "A schedule is active"
+            }
+            BlockSourceKind.LIMIT -> if (!state.triggeredRuleName.isNullOrBlank()) {
+                "${state.triggeredRuleName} limit reached for today"
+            } else {
+                "Daily limit reached for today"
+            }
+        }
+        val sourceCaption = when (state.sourceKind) {
+            BlockSourceKind.SCHEDULE -> "Schedule"
+            BlockSourceKind.LIMIT -> "Daily limit"
+        }
 
         Surface(
             modifier = modifier.fillMaxSize(),
@@ -87,7 +106,7 @@ fun BlockOverlayContent(
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = "FocusLock",
+                        text = "FocusLock · $sourceCaption",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -113,11 +132,7 @@ fun BlockOverlayContent(
                         )
 
                         Text(
-                            text = if (!state.triggeredRuleName.isNullOrBlank()) {
-                                "${state.triggeredRuleName} limit reached for today"
-                            } else {
-                                "Time's up for today"
-                            },
+                            text = reasonLine,
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -132,12 +147,12 @@ fun BlockOverlayContent(
                             color = MaterialTheme.colorScheme.onBackground,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.semantics {
-                                contentDescription = "Resets in $countdown"
+                                contentDescription = "${state.endsLabel}, in $countdown"
                             },
                         )
 
                         Text(
-                            text = "Until midnight reset",
+                            text = state.endsLabel,
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -180,7 +195,7 @@ fun BlockOverlayContent(
     }
 }
 
-@Preview(name = "Overlay · Daylight Night", showBackground = true, widthDp = 390, heightDp = 844)
+@Preview(name = "Overlay · Daylight Night (Limit)", showBackground = true, widthDp = 390, heightDp = 844)
 @Composable
 private fun BlockOverlayNightPreview() {
     BlockOverlayContent(
@@ -188,6 +203,24 @@ private fun BlockOverlayNightPreview() {
             packageName = "com.example.social",
             appLabel = "Instagram",
             millisUntilReset = (5L * 60L + 12L) * 60_000L,
+            sourceKind = BlockSourceKind.LIMIT,
+            endsLabel = "Until midnight reset",
+        ),
+        onGoHome = {},
+    )
+}
+
+@Preview(name = "Overlay · Daylight Night (Schedule)", showBackground = true, widthDp = 390, heightDp = 844)
+@Composable
+private fun BlockOverlaySchedulePreview() {
+    BlockOverlayContent(
+        state = BlockOverlayUiState(
+            packageName = "com.example.video",
+            appLabel = "YouTube",
+            millisUntilReset = (7L * 60L + 45L) * 60_000L,
+            triggeredRuleName = "Sleep",
+            sourceKind = BlockSourceKind.SCHEDULE,
+            endsLabel = "Until 7:00 AM",
         ),
         onGoHome = {},
     )

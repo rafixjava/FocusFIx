@@ -30,6 +30,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -69,6 +70,7 @@ fun PermissionHealthScreen(
     onReplayOnboarding: () -> Unit,
     modifier: Modifier = Modifier,
     onCycleTheme: (() -> Unit)? = null,
+    onToggleStrictMode: ((Boolean) -> Unit)? = null,
     onOpenDebugTest: (() -> Unit)? = null,
 ) {
     val health = uiState.permissionHealth
@@ -213,6 +215,47 @@ fun PermissionHealthScreen(
                     SectionLabel("Preferences")
                 }
 
+                if (onToggleStrictMode != null) {
+                    item(key = "row_strict_mode") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 24.dp, end = 16.dp, top = 14.dp, bottom = 14.dp)
+                                .testTag("settings_strict_mode_row"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                Text(
+                                    text = "Strict mode",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                )
+                                val detail = buildString {
+                                    append("60-second wait and a short reason before raising, pausing, or deleting limits or schedules.")
+                                    if (engine.strictModeReasonCount > 0) {
+                                        append(" ${engine.strictModeReasonCount} saved on this phone.")
+                                    }
+                                }
+                                Text(
+                                    text = detail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = uiState.preferences.strictModeEnabled,
+                                onCheckedChange = onToggleStrictMode,
+                                modifier = Modifier.testTag("settings_strict_mode_switch"),
+                            )
+                        }
+                        Hairline()
+                    }
+                }
+
                 if (onCycleTheme != null) {
                     item(key = "row_theme") {
                         val themeLabel = when (uiState.preferences.themeMode) {
@@ -288,6 +331,11 @@ fun PermissionHealthScreen(
                         )
                         Text(
                             text = "${engine.protectedCount} essential apps protected (Phone, Messages, Settings, launcher, emergency, FocusLock).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = semantic.mutedInk,
+                        )
+                        Text(
+                            text = "You can always revoke permissions in Android Settings or uninstall FocusLock.",
                             style = MaterialTheme.typography.bodySmall,
                             color = semantic.mutedInk,
                         )
