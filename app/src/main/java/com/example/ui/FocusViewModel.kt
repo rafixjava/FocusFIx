@@ -217,6 +217,51 @@ class FocusViewModel(
         }
     }
 
+    fun saveLimit(
+        context: Context,
+        limitId: Long,
+        name: String,
+        isGroup: Boolean,
+        dailyLimitMs: Long,
+        isPaused: Boolean,
+        packageNames: List<String>,
+        createdAtEpochMs: Long,
+        onSaved: () -> Unit,
+    ) {
+        viewModelScope.launch {
+            val id = repository.saveLimit(
+                limitId = limitId,
+                name = name,
+                isGroup = isGroup,
+                dailyLimitMs = dailyLimitMs,
+                isPaused = isPaused,
+                packageNames = packageNames,
+                createdAtEpochMs = createdAtEpochMs,
+            )
+            if (id > 0L && !isPaused) {
+                val health = repository.refreshPermissionHealth()
+                if (health.hasUsageAccess && !repository.engineState.value.isServiceRunning) {
+                    val started = FocusMonitorService.start(context.applicationContext)
+                    repository.setMonitoringEnabled(started)
+                }
+            }
+            onSaved()
+        }
+    }
+
+    fun setLimitPaused(limitId: Long, isPaused: Boolean) {
+        viewModelScope.launch {
+            repository.setLimitPaused(limitId, isPaused)
+        }
+    }
+
+    fun deleteLimit(limitId: Long, onDeleted: () -> Unit) {
+        viewModelScope.launch {
+            repository.deleteLimit(limitId)
+            onDeleted()
+        }
+    }
+
     private data class ExtraUiBundle(
         val health: PermissionHealthState,
         val engine: MonitorEngineState,

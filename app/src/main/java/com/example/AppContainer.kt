@@ -34,6 +34,8 @@ class AppContainer(context: Context) {
     val focusRepository: FocusRepository by lazy {
         FocusRepository(
             dailyUsageDao = database.dailyUsageDao(),
+            limitDao = database.limitDao(),
+            warningEventDao = database.warningEventDao(),
             preferences = preferences,
             permissionChecker = permissionChecker,
             installedAppsProvider = installedAppsProvider,

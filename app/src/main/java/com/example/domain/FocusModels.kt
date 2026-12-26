@@ -53,4 +53,13 @@ data class MonitorEngineState(
     val lastClockAnomaly: ClockChangeType = ClockChangeType.NONE,
     val activeBlockedPackage: String? = null,
     val revokedBlockingWarning: String? = null,
+    val limitProgresses: List<LimitProgress> = emptyList(),
+    val budgetSummary: BudgetSummary = BudgetSummary(
+        hasActiveLimits = false,
+        budgetProgress = null,
+        remainingMs = null,
+        tightestLimitName = null,
+        anyLimitReached = false,
+    ),
+    val sevenDayHistory: List<DailyBarPoint> = emptyList(),
 )

@@ -44,6 +44,7 @@ data class BlockOverlayUiState(
     val packageName: String,
     val appLabel: String,
     val millisUntilReset: Long,
+    val triggeredRuleName: String? = null,
 )
 
 /**
@@ -112,7 +113,11 @@ fun BlockOverlayContent(
                         )
 
                         Text(
-                            text = "Time's up for today",
+                            text = if (!state.triggeredRuleName.isNullOrBlank()) {
+                                "${state.triggeredRuleName} limit reached for today"
+                            } else {
+                                "Time's up for today"
+                            },
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,

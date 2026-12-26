@@ -24,9 +24,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.HourglassEmpty
 import androidx.compose.material.icons.outlined.LightMode
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Button
@@ -53,12 +54,17 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.domain.AppUsageItem
+import com.example.domain.BudgetSummary
+import com.example.domain.DailyBarPoint
 import com.example.domain.DayWindowCalculator
+import com.example.domain.LimitProgress
+import com.example.domain.LimitRule
 import com.example.domain.MonitorEngineState
 import com.example.domain.PermissionHealthState
 import com.example.ui.FocusUiState
 import com.example.ui.components.DaylightSkyCanvas
 import com.example.ui.components.RealAppIcon
+import com.example.ui.components.SevenDayBarChart
 import com.example.ui.components.isSkyBrightForDarkInk
 import com.example.ui.theme.DaylightCoral
 import com.example.ui.theme.DaylightHeroNumber
@@ -79,11 +85,13 @@ enum class HomeScreenStatus {
 }
 
 /**
- * Pure presentation Home screen following the "Daylight" concept:
- * - Signature Compose Canvas sky driven by real time elapsed today (until Phase 3 adds limits).
- * - One very large hero number (today's total screen time).
- * - Quiet, flat app list with real icons and thin usage bars (no cards around rows).
- * - One prompt only if a permission is missing; full permission management lives in Settings.
+ * Daylight Home dashboard:
+ * - Signature Canvas sky driven by real daily budget used (sun sinks toward horizon,
+ *   night falls when a limit runs out). Falls back to time elapsed in the day when no
+ *   active limits exist so it never implies a fake budget.
+ * - One very large hero number (today's total screen time), plus time remaining.
+ * - Quiet 7-day bar chart and active limits snapshot.
+ * - Flat cardless app list with real icons and thin usage bars.
  */
 @Composable
 fun DaylightHomeScreen(
@@ -95,12 +103,15 @@ fun DaylightHomeScreen(
     onOpenSettings: () -> Unit,
     onDismissBanner: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenLimits: (() -> Unit)? = null,
+    onEditLimit: ((LimitProgress) -> Unit)? = null,
     isDarkModeActive: Boolean = false,
     forceStatusOverride: HomeScreenStatus? = null,
     skyProgressOverride: Float? = null,
 ) {
     val engine = uiState.engineState
     val health = uiState.permissionHealth
+    val budget = engine.budgetSummary
     val semantic = LocalFocusSemanticColors.current
 
     val displayedApps = remember(engine.appUsages, uiState.showProtectedApps) {
@@ -118,8 +129,12 @@ fun DaylightHomeScreen(
         else -> HomeScreenStatus.CONTENT
     }
 
-    val dayProgress = remember(engine.millisUntilReset, skyProgressOverride) {
-        skyProgressOverride ?: run {
+    // When active limits exist, map 0%..100% budget used across dawn (0.24) -> night (0.96).
+    // When no active limits exist, fall back strictly to time elapsed today.
+    val skyProgress = remember(engine.millisUntilReset, budget, skyProgressOverride) {
+        skyProgressOverride ?: if (budget.hasActiveLimits && budget.budgetProgress != null) {
+            (0.24f + budget.budgetProgress * 0.72f).coerceIn(0.24f, 0.96f)
+        } else {
             val elapsed = (MILLIS_PER_DAY - engine.millisUntilReset.coerceIn(0L, MILLIS_PER_DAY))
             (elapsed.toFloat() / MILLIS_PER_DAY.toFloat()).coerceIn(0f, 1f)
         }
@@ -129,7 +144,7 @@ fun DaylightHomeScreen(
         displayedApps.maxOfOrNull { it.usageTodayMs }?.coerceAtLeast(1L) ?: 1L
     }
 
-    val topBarInk = if (isSkyBrightForDarkInk(dayProgress)) DaylightInk else Color(0xFFF2F3FA)
+    val topBarInk = if (isSkyBrightForDarkInk(skyProgress)) DaylightInk else Color(0xFFF2F3FA)
     val statusBarTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
     Surface(
@@ -154,12 +169,11 @@ fun DaylightHomeScreen(
                             .height(216.dp + statusBarTopPadding),
                     ) {
                         DaylightSkyCanvas(
-                            progress = dayProgress,
+                            progress = skyProgress,
                             horizonFadeColor = MaterialTheme.colorScheme.background,
                             modifier = Modifier.fillMaxSize(),
                         )
 
-                        // Quiet top navigation bar floating cleanly over the sky.
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -179,6 +193,18 @@ fun DaylightHomeScreen(
                             )
 
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (onOpenLimits != null) {
+                                    IconButton(
+                                        onClick = onOpenLimits,
+                                        modifier = Modifier.testTag("home_limits_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.HourglassEmpty,
+                                            contentDescription = "Open daily limits",
+                                            tint = topBarInk,
+                                        )
+                                    }
+                                }
                                 IconButton(
                                     onClick = onCycleTheme,
                                     modifier = Modifier.testTag("home_theme_toggle"),
@@ -190,16 +216,6 @@ fun DaylightHomeScreen(
                                             Icons.Outlined.DarkMode
                                         },
                                         contentDescription = "Switch appearance",
-                                        tint = topBarInk,
-                                    )
-                                }
-                                IconButton(
-                                    onClick = onRefresh,
-                                    modifier = Modifier.testTag("home_refresh_button"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Refresh,
-                                        contentDescription = "Refresh usage",
                                         tint = topBarInk,
                                     )
                                 }
@@ -216,8 +232,14 @@ fun DaylightHomeScreen(
                             }
                         }
 
-                        // Subtle horizon caption anchored near bottom-left of the sky.
-                        val dayPercent = (dayProgress * 100f).toInt().coerceIn(0, 100)
+                        // Quiet horizon caption driven by budget if limits exist, else time of day.
+                        val captionLeft = if (budget.hasActiveLimits && budget.budgetProgress != null) {
+                            val pct = (budget.budgetProgress * 100f).toInt().coerceIn(0, 100)
+                            if (budget.anyLimitReached) "Limit reached" else "$pct% of budget"
+                        } else {
+                            val pct = (skyProgress * 100f).toInt().coerceIn(0, 100)
+                            "Day $pct%"
+                        }
                         Row(
                             modifier = Modifier
                                 .align(Alignment.BottomStart)
@@ -226,9 +248,13 @@ fun DaylightHomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = "Day $dayPercent%",
+                                text = captionLeft,
                                 style = DaylightTimeCaption,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (budget.anyLimitReached) {
+                                    if (isDarkModeActive) DaylightCoral else DaylightInk
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                             )
                             Text(
                                 text = "·",
@@ -244,7 +270,7 @@ fun DaylightHomeScreen(
                     }
                 }
 
-                // 2. Hero today's total (ONE very large number on the screen)
+                // 2. Hero today's total (ONE very large number on screen) + remaining time
                 item(key = "hero_total") {
                     Column(
                         modifier = Modifier
@@ -273,9 +299,27 @@ fun DaylightHomeScreen(
                             },
                         )
 
+                        if (budget.hasActiveLimits && budget.remainingMs != null) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            val ruleName = budget.tightestLimitName ?: "limit"
+                            val remainingText = if (budget.remainingMs <= 0L) {
+                                "0m left · $ruleName"
+                            } else {
+                                "${DayWindowCalculator.formatCountdown(budget.remainingMs)} left · $ruleName"
+                            }
+                            Text(
+                                text = remainingText,
+                                style = DaylightTimeLabel,
+                                color = if (budget.anyLimitReached) {
+                                    DaylightCoral
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
+                        }
+
                         Spacer(modifier = Modifier.height(16.dp))
 
-                        // Quiet single-row tracking toggle.
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -284,17 +328,16 @@ fun DaylightHomeScreen(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable(onClick = onRefresh),
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .size(8.dp)
                                         .clip(CircleShape)
                                         .background(
-                                            when {
-                                                engine.isServiceRunning -> semantic.healthy
-                                                else -> semantic.mutedInk
-                                            },
+                                            if (engine.isServiceRunning) semantic.healthy else semantic.mutedInk,
                                         ),
                                 )
                                 val trackingLabel = when {
@@ -329,10 +372,7 @@ fun DaylightHomeScreen(
                                         modifier = Modifier.size(18.dp),
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "Pause",
-                                        style = MaterialTheme.typography.labelLarge,
-                                    )
+                                    Text("Pause", style = MaterialTheme.typography.labelLarge)
                                 }
                             } else {
                                 Button(
@@ -353,36 +393,27 @@ fun DaylightHomeScreen(
                                         modifier = Modifier.size(18.dp),
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "Start",
-                                        style = MaterialTheme.typography.labelLarge,
-                                    )
+                                    Text("Start", style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
 
-                        // Single transient feedback message when user taps Start without Usage Access.
                         uiState.statusBannerMessage?.let { message ->
                             Spacer(modifier = Modifier.height(12.dp))
-                            Row(
+                            Text(
+                                text = message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable { onDismissBanner() }
                                     .padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = message,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
+                            )
                         }
                     }
                 }
 
-                // 3. Single quiet prompt ONLY when a permission is missing.
+                // 3. Single prompt ONLY if a permission is missing
                 if (status != HomeScreenStatus.LOADING && (!health.hasUsageAccess || health.missingCoreCount > 0)) {
                     item(key = "single_permission_prompt") {
                         Spacer(modifier = Modifier.height(24.dp))
@@ -412,7 +443,7 @@ fun DaylightHomeScreen(
                                     color = MaterialTheme.colorScheme.onBackground,
                                 )
                                 Text(
-                                    text = if (isMissingUsage) {
+                                    text = engine.revokedBlockingWarning ?: if (isMissingUsage) {
                                         "Everything stays on this phone. Turn on Usage Access in Settings so FocusLock can show today's apps."
                                     } else {
                                         "Some optional permissions are off. Review them in Settings when you're ready."
@@ -431,17 +462,81 @@ fun DaylightHomeScreen(
                                         .height(48.dp)
                                         .testTag("home_permission_prompt_button"),
                                 ) {
-                                    Text(
-                                        text = "Open Settings",
-                                        style = MaterialTheme.typography.labelLarge,
-                                    )
+                                    Text("Open Settings", style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
                     }
                 }
 
-                // 4. Apps section (clean flat rows, real icons, thin usage bars, no cards).
+                // 4. 7-day chart
+                if (status != HomeScreenStatus.LOADING && status != HomeScreenStatus.PERMISSION_MISSING && engine.sevenDayHistory.isNotEmpty()) {
+                    item(key = "seven_day_chart") {
+                        Spacer(modifier = Modifier.height(32.dp))
+                        SevenDayBarChart(
+                            points = engine.sevenDayHistory,
+                            anyLimitReachedToday = budget.anyLimitReached,
+                            modifier = Modifier.padding(horizontal = 24.dp),
+                        )
+                    }
+                }
+
+                // 5. Limits snapshot
+                if (status != HomeScreenStatus.LOADING && onOpenLimits != null) {
+                    val activeLimits = engine.limitProgresses.filter { !it.rule.isPaused }
+                    item(key = "limits_header") {
+                        Spacer(modifier = Modifier.height(24.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 24.dp, end = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Limits",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.semantics { heading() },
+                            )
+                            TextButton(
+                                onClick = onOpenLimits,
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("home_manage_limits_button"),
+                            ) {
+                                Text(
+                                    text = if (engine.limitProgresses.isEmpty()) "Add limit" else "Manage",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = semantic.twilight,
+                                )
+                            }
+                        }
+                    }
+
+                    if (activeLimits.isNotEmpty()) {
+                        itemsIndexed(
+                            items = activeLimits.take(4),
+                            key = { _, p -> "home_limit_${p.rule.id}" },
+                        ) { index, progress ->
+                            CompactHomeLimitRow(
+                                progress = progress,
+                                onClick = {
+                                    if (onEditLimit != null) onEditLimit(progress) else onOpenLimits()
+                                },
+                            )
+                            if (index < activeLimits.take(4).lastIndex) {
+                                HorizontalDivider(
+                                    color = semantic.divider,
+                                    thickness = 0.75.dp,
+                                    modifier = Modifier.padding(start = 76.dp, end = 24.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 6. Apps list (flat rows, real icons, thin usage bars)
                 when (status) {
                     HomeScreenStatus.LOADING -> {
                         item(key = "loading_state") {
@@ -457,20 +552,16 @@ fun DaylightHomeScreen(
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                repeat(4) {
-                                    LoadingAppRowPlaceholder()
-                                }
+                                repeat(4) { LoadingAppRowPlaceholder() }
                             }
                         }
                     }
 
-                    HomeScreenStatus.PERMISSION_MISSING -> {
-                        // Prompt above already handles this cleanly with zero extra clutter.
-                    }
+                    HomeScreenStatus.PERMISSION_MISSING -> Unit
 
                     HomeScreenStatus.EMPTY -> {
                         item(key = "empty_state") {
-                            Spacer(modifier = Modifier.height(40.dp))
+                            Spacer(modifier = Modifier.height(32.dp))
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -548,6 +639,99 @@ fun DaylightHomeScreen(
 }
 
 @Composable
+private fun CompactHomeLimitRow(
+    progress: LimitProgress,
+    onClick: () -> Unit,
+) {
+    val semantic = LocalFocusSemanticColors.current
+    val rule = progress.rule
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 24.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        if (rule.isGroup) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainer),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Layers,
+                    contentDescription = "App group",
+                    tint = semantic.twilight,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        } else {
+            RealAppIcon(
+                packageName = rule.packageNames.firstOrNull().orEmpty(),
+                appLabel = rule.name,
+                size = 36.dp,
+            )
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = rule.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                    text = if (progress.isReached) {
+                        "Limit reached"
+                    } else {
+                        "${DayWindowCalculator.formatCountdown(progress.remainingMs)} left"
+                    },
+                    style = DaylightTimeLabel,
+                    color = if (progress.isReached) DaylightCoral else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(100.dp))
+                    .background(semantic.divider),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress.fractionUsed.coerceIn(0f, 1f))
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(100.dp))
+                        .background(
+                            when {
+                                progress.isReached -> DaylightCoral
+                                progress.fractionUsed >= 0.8f -> DaylightSun
+                                else -> semantic.twilight
+                            },
+                        ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun FlatAppUsageRow(
     item: AppUsageItem,
     fraction: Float,
@@ -607,7 +791,6 @@ private fun FlatAppUsageRow(
                 )
             }
 
-            // Thin flat usage bar.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -681,7 +864,7 @@ private fun LoadingAppRowPlaceholder() {
     }
 }
 
-// ---------- Compose Previews (for visual review before restyling other screens) ----------
+// ---------- Compose Previews ----------
 
 private val SamplePreviewApps = listOf(
     AppUsageItem("com.example.video", "YouTube", 68 * 60_000L, isForegroundNow = true, isProtected = false),
@@ -690,12 +873,33 @@ private val SamplePreviewApps = listOf(
     AppUsageItem("com.example.notes", "Notes", 8 * 60_000L, isForegroundNow = false, isProtected = false),
 )
 
+private val SamplePreviewHistory = listOf(
+    DailyBarPoint("2026-12-20", "S", "Dec 20", 95 * 60_000L, false),
+    DailyBarPoint("2026-12-21", "M", "Dec 21", 110 * 60_000L, false),
+    DailyBarPoint("2026-12-22", "T", "Dec 22", 75 * 60_000L, false),
+    DailyBarPoint("2026-12-23", "W", "Dec 23", 130 * 60_000L, false),
+    DailyBarPoint("2026-12-24", "T", "Dec 24", 88 * 60_000L, false),
+    DailyBarPoint("2026-12-25", "F", "Dec 25", 102 * 60_000L, false),
+    DailyBarPoint("2026-12-26", "S", "Dec 26", 137 * 60_000L, true),
+)
+
+private val SamplePreviewLimits = listOf(
+    LimitProgress(
+        rule = LimitRule(1, "Social", true, 120 * 60_000L, false, setOf("com.example.social", "com.example.video")),
+        usedMs = 110 * 60_000L,
+        remainingMs = 10 * 60_000L,
+        fractionUsed = 110f / 120f,
+        isReached = false,
+    ),
+)
+
 private fun previewUiState(
     apps: List<AppUsageItem> = SamplePreviewApps,
     hasUsage: Boolean = true,
     loaded: Boolean = true,
     isRunning: Boolean = true,
     millisUntilReset: Long = 9L * 3600_000L,
+    withLimits: Boolean = false,
 ): FocusUiState = FocusUiState(
     preferencesLoaded = loaded,
     permissionHealth = PermissionHealthState(
@@ -711,92 +915,52 @@ private fun previewUiState(
         totalUsageTodayMs = apps.sumOf { it.usageTodayMs },
         millisUntilReset = millisUntilReset,
         appUsages = apps,
+        limitProgresses = if (withLimits) SamplePreviewLimits else emptyList(),
+        budgetSummary = if (withLimits) {
+            BudgetSummary(true, 110f / 120f, 10 * 60_000L, "Social", false)
+        } else {
+            BudgetSummary(false, null, null, null, false)
+        },
+        sevenDayHistory = if (apps.isNotEmpty()) SamplePreviewHistory else emptyList(),
     ),
 )
 
-@Preview(name = "Home · Light (Midday)", showBackground = true, widthDp = 390, heightDp = 844)
+@Preview(name = "Home · Light (Budget 92%)", showBackground = true, widthDp = 390, heightDp = 844)
 @Composable
 private fun DaylightHomeLightPreview() {
     FocusLockTheme(darkTheme = false) {
         DaylightHomeScreen(
-            uiState = previewUiState(millisUntilReset = 12L * 3600_000L),
+            uiState = previewUiState(withLimits = true),
             onToggleMonitoring = {},
             onRefresh = {},
             onToggleShowProtected = {},
             onCycleTheme = {},
             onOpenSettings = {},
             onDismissBanner = {},
+            onOpenLimits = {},
             isDarkModeActive = false,
-            skyProgressOverride = 0.50f,
         )
     }
 }
 
-@Preview(name = "Home · Dark (Twilight)", showBackground = true, widthDp = 390, heightDp = 844)
+@Preview(name = "Home · Dark (Limit reached)", showBackground = true, widthDp = 390, heightDp = 844)
 @Composable
 private fun DaylightHomeDarkPreview() {
     FocusLockTheme(darkTheme = true) {
         DaylightHomeScreen(
-            uiState = previewUiState(millisUntilReset = 3L * 3600_000L),
+            uiState = previewUiState(withLimits = true).copy(
+                engineState = previewUiState(withLimits = true).engineState.copy(
+                    budgetSummary = BudgetSummary(true, 1f, 0L, "Social", true),
+                ),
+            ),
             onToggleMonitoring = {},
             onRefresh = {},
             onToggleShowProtected = {},
             onCycleTheme = {},
             onOpenSettings = {},
             onDismissBanner = {},
+            onOpenLimits = {},
             isDarkModeActive = true,
-            skyProgressOverride = 0.87f,
-        )
-    }
-}
-
-@Preview(name = "Home · Empty (Light)", showBackground = true, widthDp = 390, heightDp = 844)
-@Composable
-private fun DaylightHomeEmptyPreview() {
-    FocusLockTheme(darkTheme = false) {
-        DaylightHomeScreen(
-            uiState = previewUiState(apps = emptyList(), millisUntilReset = 17L * 3600_000L),
-            onToggleMonitoring = {},
-            onRefresh = {},
-            onToggleShowProtected = {},
-            onCycleTheme = {},
-            onOpenSettings = {},
-            onDismissBanner = {},
-            skyProgressOverride = 0.28f,
-        )
-    }
-}
-
-@Preview(name = "Home · Loading (Light)", showBackground = true, widthDp = 390, heightDp = 844)
-@Composable
-private fun DaylightHomeLoadingPreview() {
-    FocusLockTheme(darkTheme = false) {
-        DaylightHomeScreen(
-            uiState = previewUiState(loaded = false),
-            onToggleMonitoring = {},
-            onRefresh = {},
-            onToggleShowProtected = {},
-            onCycleTheme = {},
-            onOpenSettings = {},
-            onDismissBanner = {},
-            skyProgressOverride = 0.45f,
-        )
-    }
-}
-
-@Preview(name = "Home · Permission Missing (Light)", showBackground = true, widthDp = 390, heightDp = 844)
-@Composable
-private fun DaylightHomePermissionMissingPreview() {
-    FocusLockTheme(darkTheme = false) {
-        DaylightHomeScreen(
-            uiState = previewUiState(apps = emptyList(), hasUsage = false, isRunning = false),
-            onToggleMonitoring = {},
-            onRefresh = {},
-            onToggleShowProtected = {},
-            onCycleTheme = {},
-            onOpenSettings = {},
-            onDismissBanner = {},
-            skyProgressOverride = 0.68f,
         )
     }
 }

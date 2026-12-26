@@ -28,6 +28,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,17 +42,22 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.ThemeMode
 import com.example.domain.InstalledAppInfo
+import com.example.domain.LimitRule
 import com.example.ui.FocusUiState
 import com.example.ui.FocusViewModel
 import com.example.ui.screens.DEBUG_TEST_LIMIT_MS
 import com.example.ui.screens.DaylightHomeScreen
 import com.example.ui.screens.DebugLimitTestScreen
+import com.example.ui.screens.LimitEditorScreen
+import com.example.ui.screens.LimitsScreen
 import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.PermissionHealthScreen
 import com.example.ui.theme.FocusLockTheme
 
 private enum class AppDestination {
     HOME,
+    LIMITS,
+    LIMIT_EDITOR,
     SETTINGS,
     DEBUG_OVERLAY_TEST,
 }
@@ -124,6 +130,21 @@ class MainActivity : ComponentActivity() {
                         onReplayOnboarding = viewModel::replayOnboarding,
                         onDismissBanner = viewModel::dismissBanner,
                         onLoadInstalledApps = viewModel::loadInstalledApps,
+                        onSaveLimit = { id, name, isGroup, limitMs, isPaused, pkgs, created, done ->
+                            viewModel.saveLimit(
+                                context = context,
+                                limitId = id,
+                                name = name,
+                                isGroup = isGroup,
+                                dailyLimitMs = limitMs,
+                                isPaused = isPaused,
+                                packageNames = pkgs,
+                                createdAtEpochMs = created,
+                                onSaved = done,
+                            )
+                        },
+                        onToggleLimitPaused = viewModel::setLimitPaused,
+                        onDeleteLimit = viewModel::deleteLimit,
                         onSelectDebugApp = { app ->
                             viewModel.setDebugTestApp(context, app.packageName, DEBUG_TEST_LIMIT_MS)
                         },
@@ -151,10 +172,29 @@ private fun FocusAppHost(
     onReplayOnboarding: () -> Unit,
     onDismissBanner: () -> Unit,
     onLoadInstalledApps: () -> Unit,
+    onSaveLimit: (
+        limitId: Long,
+        name: String,
+        isGroup: Boolean,
+        dailyLimitMs: Long,
+        isPaused: Boolean,
+        packageNames: List<String>,
+        createdAtEpochMs: Long,
+        onDone: () -> Unit,
+    ) -> Unit,
+    onToggleLimitPaused: (Long, Boolean) -> Unit,
+    onDeleteLimit: (Long, () -> Unit) -> Unit,
     onSelectDebugApp: (InstalledAppInfo) -> Unit,
     onClearDebugApp: () -> Unit,
 ) {
     var destination by rememberSaveable { mutableStateOf(AppDestination.HOME) }
+    var editingLimitId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var editorReturnTarget by rememberSaveable { mutableStateOf(AppDestination.LIMITS) }
+
+    val editingRule: LimitRule? = remember(editingLimitId, uiState.engineState.limitProgresses) {
+        val id = editingLimitId ?: return@remember null
+        uiState.engineState.limitProgresses.firstOrNull { it.rule.id == id }?.rule
+    }
 
     when (destination) {
         AppDestination.HOME -> {
@@ -166,8 +206,67 @@ private fun FocusAppHost(
                 onCycleTheme = onCycleTheme,
                 onOpenSettings = { destination = AppDestination.SETTINGS },
                 onDismissBanner = onDismissBanner,
+                onOpenLimits = { destination = AppDestination.LIMITS },
+                onEditLimit = { progress ->
+                    editingLimitId = progress.rule.id
+                    editorReturnTarget = AppDestination.HOME
+                    destination = AppDestination.LIMIT_EDITOR
+                },
                 isDarkModeActive = darkTheme,
             )
+        }
+
+        AppDestination.LIMITS -> {
+            BackHandler { destination = AppDestination.HOME }
+            SecondaryScreenScaffold(
+                title = "Limits",
+                backContentDescription = "Back to Home",
+                onBack = { destination = AppDestination.HOME },
+            ) {
+                LimitsScreen(
+                    limitProgresses = uiState.engineState.limitProgresses,
+                    onAddLimit = {
+                        editingLimitId = null
+                        editorReturnTarget = AppDestination.LIMITS
+                        destination = AppDestination.LIMIT_EDITOR
+                    },
+                    onEditLimit = { progress ->
+                        editingLimitId = progress.rule.id
+                        editorReturnTarget = AppDestination.LIMITS
+                        destination = AppDestination.LIMIT_EDITOR
+                    },
+                    onTogglePaused = onToggleLimitPaused,
+                )
+            }
+        }
+
+        AppDestination.LIMIT_EDITOR -> {
+            BackHandler { destination = editorReturnTarget }
+            LaunchedEffect(Unit) { onLoadInstalledApps() }
+            SecondaryScreenScaffold(
+                title = if (editingRule == null) "New limit" else "Edit limit",
+                backContentDescription = "Cancel editing limit",
+                onBack = { destination = editorReturnTarget },
+            ) {
+                LimitEditorScreen(
+                    existingRule = editingRule,
+                    installedApps = installedApps,
+                    onSave = { id, name, isGroup, limitMs, isPaused, pkgs, created ->
+                        onSaveLimit(id, name, isGroup, limitMs, isPaused, pkgs, created) {
+                            destination = editorReturnTarget
+                        }
+                    },
+                    onDelete = if (editingRule != null) {
+                        { id ->
+                            onDeleteLimit(id) {
+                                destination = editorReturnTarget
+                            }
+                        }
+                    } else {
+                        null
+                    },
+                )
+            }
         }
 
         AppDestination.SETTINGS -> {

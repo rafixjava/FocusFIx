@@ -23,6 +23,8 @@ import com.example.R
 import com.example.domain.BlockDecision
 import com.example.domain.DayWindowCalculator
 import com.example.domain.MonitorEngineState
+import com.example.domain.WarningKind
+import com.example.domain.WarningTrigger
 import com.example.ui.overlay.BlockOverlayUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -181,6 +183,7 @@ class FocusMonitorService : Service() {
                     screenInteractive = true,
                 )
                 applyBlockDecision(repository.blockDecision.value)
+                dispatchPendingWarnings(repository.pendingWarnings.value)
                 updateNotificationIfChanged(state)
                 delay(POLL_INTERVAL_MS)
             }
@@ -215,6 +218,7 @@ class FocusMonitorService : Service() {
                         packageName = decision.packageName,
                         appLabel = appLabel,
                         millisUntilReset = decision.millisUntilReset,
+                        triggeredRuleName = decision.triggeredRuleName,
                     ),
                 )
                 if (!shown) {
@@ -328,6 +332,40 @@ class FocusMonitorService : Service() {
         lastRevokedAlertMessage = null
         val manager = getSystemService(NotificationManager::class.java) ?: return
         manager.cancel(ALERT_NOTIFICATION_ID)
+    }
+
+    private suspend fun dispatchPendingWarnings(warnings: List<WarningTrigger>) {
+        if (warnings.isEmpty()) return
+        val manager = getSystemService(NotificationManager::class.java)
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            3,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        for (warning in warnings) {
+            val title = when (warning.kind) {
+                WarningKind.EIGHTY_PERCENT -> "80% of ${warning.limitName} used"
+                WarningKind.ONE_MINUTE_LEFT -> "1 minute left for ${warning.limitName}"
+            }
+            val body = "${DayWindowCalculator.formatCountdown(warning.remainingMs)} remaining before today's limit."
+            val notifId = 2000 + (warning.dedupeKey.hashCode() and 0x7FFF)
+            val notification = NotificationCompat.Builder(this, ALERTS_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_monitor_shield)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setContentIntent(openAppIntent)
+                .setAutoCancel(true)
+                .build()
+            try {
+                manager?.notify(notifId, notification)
+            } catch (_: SecurityException) {
+                // Continue safely if notifications permission is revoked.
+            }
+        }
+        repository.markWarningsSent(warnings)
     }
 
     private fun buildNotification(state: MonitorEngineState): Notification {
