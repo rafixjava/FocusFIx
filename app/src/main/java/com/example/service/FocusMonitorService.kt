@@ -14,13 +14,16 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.FocusLockApplication
 import com.example.MainActivity
 import com.example.R
+import com.example.domain.BlockDecision
 import com.example.domain.DayWindowCalculator
 import com.example.domain.MonitorEngineState
+import com.example.ui.overlay.BlockOverlayUiState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -32,24 +35,42 @@ import kotlinx.coroutines.launch
 
 /**
  * Screen-aware specialUse foreground service that samples UsageStatsManager.queryEvents
- * about once per second while the screen is on and pauses polling completely when the
- * screen turns off to minimize battery draw.
+ * about once per second while the screen is on, enforces the blocking overlay via
+ * BlockOverlayManager, and stops polling/dismisses overlays cleanly when the screen turns off.
  */
 class FocusMonitorService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var pollingJob: Job? = null
     private var lastNotificationText: String = ""
+    private var lastRevokedAlertMessage: String? = null
     private var receiversRegistered = false
+
+    @Volatile
+    private var dismissedPackageName: String? = null
+
+    @Volatile
+    private var dismissedAtElapsedMs: Long = 0L
 
     private val repository by lazy {
         (application as FocusLockApplication).container.focusRepository
+    }
+
+    private val overlayManager by lazy {
+        BlockOverlayManager(
+            context = this,
+            onOverlayDismissedByUser = { pkg ->
+                dismissedPackageName = pkg
+                dismissedAtElapsedMs = SystemClock.elapsedRealtime()
+            },
+        )
     }
 
     private val systemStateReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    overlayManager.dismiss()
                     repository.setScreenInteractive(false)
                     stopPollingLoop(persistFinal = true)
                 }
@@ -65,11 +86,13 @@ class FocusMonitorService : Service() {
                 Intent.ACTION_TIMEZONE_CHANGED,
                 Intent.ACTION_DATE_CHANGED,
                 -> {
+                    dismissedPackageName = null
                     serviceScope.launch {
                         val updated = repository.refreshUsageSnapshot(
                             forcePersist = true,
                             screenInteractive = isScreenInteractive(),
                         )
+                        applyBlockDecision(repository.blockDecision.value)
                         updateNotificationIfChanged(updated)
                     }
                 }
@@ -79,12 +102,13 @@ class FocusMonitorService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        ensureNotificationChannel()
+        ensureNotificationChannels()
         registerSystemReceivers()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            overlayManager.dismiss()
             serviceScope.launch {
                 repository.setMonitoringEnabled(false)
                 stopSelf()
@@ -127,6 +151,7 @@ class FocusMonitorService : Service() {
         if (interactive) {
             startPollingLoop()
         } else {
+            overlayManager.dismiss()
             serviceScope.launch {
                 val snapshot = repository.refreshUsageSnapshot(forcePersist = true, screenInteractive = false)
                 updateNotificationIfChanged(snapshot)
@@ -137,6 +162,7 @@ class FocusMonitorService : Service() {
     }
 
     override fun onDestroy() {
+        overlayManager.dismiss()
         stopPollingLoop(persistFinal = true)
         unregisterSystemReceivers()
         repository.setServiceRunning(false)
@@ -154,8 +180,49 @@ class FocusMonitorService : Service() {
                     forcePersist = false,
                     screenInteractive = true,
                 )
+                applyBlockDecision(repository.blockDecision.value)
                 updateNotificationIfChanged(state)
                 delay(POLL_INTERVAL_MS)
+            }
+            overlayManager.dismiss()
+        }
+    }
+
+    private fun applyBlockDecision(decision: BlockDecision) {
+        when (decision) {
+            is BlockDecision.Allow -> {
+                dismissedPackageName = null
+                overlayManager.dismiss()
+                val revoked = decision.revokedPermissionMessage
+                if (!revoked.isNullOrBlank()) {
+                    postRevokedPermissionAlertOnce(revoked)
+                } else {
+                    clearRevokedPermissionAlert()
+                }
+            }
+
+            is BlockDecision.Block -> {
+                clearRevokedPermissionAlert()
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val inHomeTransitionGrace = dismissedPackageName == decision.packageName &&
+                    (nowElapsed - dismissedAtElapsedMs) in 0L..HOME_TRANSITION_GRACE_MS
+                if (inHomeTransitionGrace) {
+                    return
+                }
+                val appLabel = repository.installedAppsProvider.resolveLabel(decision.packageName)
+                val shown = overlayManager.showOrUpdate(
+                    BlockOverlayUiState(
+                        packageName = decision.packageName,
+                        appLabel = appLabel,
+                        millisUntilReset = decision.millisUntilReset,
+                    ),
+                )
+                if (!shown) {
+                    overlayManager.dismiss()
+                    postRevokedPermissionAlertOnce(
+                        "Display over other apps was turned off. App blocking is paused.",
+                    )
+                }
             }
         }
     }
@@ -207,9 +274,9 @@ class FocusMonitorService : Service() {
         receiversRegistered = false
     }
 
-    private fun ensureNotificationChannel() {
+    private fun ensureNotificationChannels() {
         val manager = getSystemService(NotificationManager::class.java) ?: return
-        val channel = NotificationChannel(
+        val monitorChannel = NotificationChannel(
             CHANNEL_ID,
             getString(R.string.notif_channel_monitor_name),
             NotificationManager.IMPORTANCE_LOW,
@@ -219,7 +286,48 @@ class FocusMonitorService : Service() {
             enableVibration(false)
             setSound(null, null)
         }
-        manager.createNotificationChannel(channel)
+        val alertsChannel = NotificationChannel(
+            ALERTS_CHANNEL_ID,
+            "Permission & limit alerts",
+            NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply {
+            description = "Alerts if a required permission is turned off while blocking is active."
+        }
+        manager.createNotificationChannel(monitorChannel)
+        manager.createNotificationChannel(alertsChannel)
+    }
+
+    private fun postRevokedPermissionAlertOnce(message: String) {
+        if (lastRevokedAlertMessage == message) return
+        lastRevokedAlertMessage = message
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        val openAppIntent = PendingIntent.getActivity(
+            this,
+            2,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val notification = NotificationCompat.Builder(this, ALERTS_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_monitor_shield)
+            .setContentTitle("FocusLock needs attention")
+            .setContentText(message)
+            .setContentIntent(openAppIntent)
+            .setAutoCancel(true)
+            .build()
+        try {
+            manager.notify(ALERT_NOTIFICATION_ID, notification)
+        } catch (_: SecurityException) {
+            // POST_NOTIFICATIONS may also be denied; Home shows the prompt safely.
+        }
+    }
+
+    private fun clearRevokedPermissionAlert() {
+        if (lastRevokedAlertMessage == null) return
+        lastRevokedAlertMessage = null
+        val manager = getSystemService(NotificationManager::class.java) ?: return
+        manager.cancel(ALERT_NOTIFICATION_ID)
     }
 
     private fun buildNotification(state: MonitorEngineState): Notification {
@@ -288,10 +396,13 @@ class FocusMonitorService : Service() {
 
     companion object {
         const val CHANNEL_ID = "focuslock_monitor"
+        const val ALERTS_CHANNEL_ID = "focuslock_alerts"
         const val NOTIFICATION_ID = 1001
+        const val ALERT_NOTIFICATION_ID = 1002
         const val ACTION_START = "com.aistudio.focuslock.action.START_MONITOR"
         const val ACTION_STOP = "com.aistudio.focuslock.action.STOP_MONITOR"
         private const val POLL_INTERVAL_MS = 1_000L
+        private const val HOME_TRANSITION_GRACE_MS = 1_500L
 
         fun start(context: Context): Boolean {
             val intent = Intent(context, FocusMonitorService::class.java).apply {

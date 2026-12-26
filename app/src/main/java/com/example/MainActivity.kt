@@ -2,57 +2,58 @@ package com.example
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.HealthAndSafety
-import androidx.compose.material.icons.outlined.QueryStats
-import androidx.compose.material.icons.rounded.HealthAndSafety
-import androidx.compose.material.icons.rounded.QueryStats
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.ThemeMode
+import com.example.domain.InstalledAppInfo
+import com.example.ui.FocusUiState
 import com.example.ui.FocusViewModel
-import com.example.ui.screens.MonitorScreen
+import com.example.ui.screens.DEBUG_TEST_LIMIT_MS
+import com.example.ui.screens.DaylightHomeScreen
+import com.example.ui.screens.DebugLimitTestScreen
 import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.PermissionHealthScreen
 import com.example.ui.theme.FocusLockTheme
 
-private enum class FocusTab {
-    MONITOR,
-    HEALTH,
+private enum class AppDestination {
+    HOME,
+    SETTINGS,
+    DEBUG_OVERLAY_TEST,
 }
 
 class MainActivity : ComponentActivity() {
@@ -66,6 +67,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val installedApps by viewModel.installedApps.collectAsStateWithLifecycle()
             val systemDark = isSystemInDarkTheme()
             val darkTheme = when (uiState.preferences.themeMode) {
                 ThemeMode.SYSTEM -> systemDark
@@ -88,8 +90,16 @@ class MainActivity : ComponentActivity() {
                 val context = LocalContext.current
 
                 if (!uiState.preferencesLoaded) {
-                    // Brief initial frame while DataStore emits the persisted onboarding flag.
-                    Box(modifier = Modifier.fillMaxSize())
+                    DaylightHomeScreen(
+                        uiState = uiState,
+                        onToggleMonitoring = {},
+                        onRefresh = {},
+                        onToggleShowProtected = {},
+                        onCycleTheme = viewModel::cycleThemeMode,
+                        onOpenSettings = {},
+                        onDismissBanner = {},
+                        isDarkModeActive = darkTheme,
+                    )
                 } else if (!uiState.preferences.onboardingCompleted || uiState.isReplayingOnboarding) {
                     OnboardingScreen(
                         permissionHealth = uiState.permissionHealth,
@@ -99,8 +109,10 @@ class MainActivity : ComponentActivity() {
                         onFinish = { viewModel.completeOnboarding(context) },
                     )
                 } else {
-                    FocusMainShell(
+                    FocusAppHost(
                         uiState = uiState,
+                        installedApps = installedApps,
+                        darkTheme = darkTheme,
                         onToggleMonitoring = { viewModel.toggleMonitoring(context) },
                         onRefresh = viewModel::refreshNow,
                         onToggleShowProtected = viewModel::toggleShowProtectedApps,
@@ -111,6 +123,11 @@ class MainActivity : ComponentActivity() {
                         onOpenBatterySettings = viewModel::openBatterySettings,
                         onReplayOnboarding = viewModel::replayOnboarding,
                         onDismissBanner = viewModel::dismissBanner,
+                        onLoadInstalledApps = viewModel::loadInstalledApps,
+                        onSelectDebugApp = { app ->
+                            viewModel.setDebugTestApp(context, app.packageName, DEBUG_TEST_LIMIT_MS)
+                        },
+                        onClearDebugApp = viewModel::clearDebugTestApp,
                     )
                 }
             }
@@ -119,8 +136,10 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun FocusMainShell(
-    uiState: com.example.ui.FocusUiState,
+private fun FocusAppHost(
+    uiState: FocusUiState,
+    installedApps: List<InstalledAppInfo>,
+    darkTheme: Boolean,
     onToggleMonitoring: () -> Unit,
     onRefresh: () -> Unit,
     onToggleShowProtected: () -> Unit,
@@ -131,134 +150,111 @@ private fun FocusMainShell(
     onOpenBatterySettings: () -> Unit,
     onReplayOnboarding: () -> Unit,
     onDismissBanner: () -> Unit,
+    onLoadInstalledApps: () -> Unit,
+    onSelectDebugApp: (InstalledAppInfo) -> Unit,
+    onClearDebugApp: () -> Unit,
 ) {
-    var selectedTab by rememberSaveable { mutableStateOf(FocusTab.MONITOR) }
-    val missingCount = uiState.permissionHealth.missingCoreCount
+    var destination by rememberSaveable { mutableStateOf(AppDestination.HOME) }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 600.dp
+    when (destination) {
+        AppDestination.HOME -> {
+            DaylightHomeScreen(
+                uiState = uiState,
+                onToggleMonitoring = onToggleMonitoring,
+                onRefresh = onRefresh,
+                onToggleShowProtected = onToggleShowProtected,
+                onCycleTheme = onCycleTheme,
+                onOpenSettings = { destination = AppDestination.SETTINGS },
+                onDismissBanner = onDismissBanner,
+                isDarkModeActive = darkTheme,
+            )
+        }
 
-        Scaffold(
-            contentWindowInsets = WindowInsets.safeDrawing,
-            containerColor = MaterialTheme.colorScheme.background,
-            bottomBar = {
-                if (!useRail) {
-                    NavigationBar {
-                        NavigationBarItem(
-                            selected = selectedTab == FocusTab.MONITOR,
-                            onClick = { selectedTab = FocusTab.MONITOR },
-                            icon = {
-                                Icon(
-                                    imageVector = if (selectedTab == FocusTab.MONITOR) {
-                                        Icons.Rounded.QueryStats
-                                    } else {
-                                        Icons.Outlined.QueryStats
-                                    },
-                                    contentDescription = stringResource(R.string.nav_monitor),
-                                )
-                            },
-                            label = { Text(stringResource(R.string.nav_monitor)) },
-                            modifier = Modifier.testTag("nav_monitor"),
-                        )
-                        NavigationBarItem(
-                            selected = selectedTab == FocusTab.HEALTH,
-                            onClick = { selectedTab = FocusTab.HEALTH },
-                            icon = {
-                                BadgedBox(
-                                    badge = {
-                                        if (missingCount > 0) {
-                                            Badge { Text(missingCount.toString()) }
-                                        }
-                                    },
-                                ) {
-                                    Icon(
-                                        imageVector = if (selectedTab == FocusTab.HEALTH) {
-                                            Icons.Rounded.HealthAndSafety
-                                        } else {
-                                            Icons.Outlined.HealthAndSafety
-                                        },
-                                        contentDescription = stringResource(R.string.nav_health),
-                                    )
-                                }
-                            },
-                            label = { Text(stringResource(R.string.nav_health)) },
-                            modifier = Modifier.testTag("nav_health"),
-                        )
-                    }
-                }
-            },
-        ) { innerPadding ->
+        AppDestination.SETTINGS -> {
+            BackHandler { destination = AppDestination.HOME }
+            SecondaryScreenScaffold(
+                title = "Settings",
+                backContentDescription = "Back to Home",
+                onBack = { destination = AppDestination.HOME },
+            ) {
+                PermissionHealthScreen(
+                    uiState = uiState,
+                    onOpenUsageAccess = onOpenUsageAccess,
+                    onOpenOverlay = onOpenOverlay,
+                    onOpenNotificationSettings = onOpenNotificationSettings,
+                    onOpenBatterySettings = onOpenBatterySettings,
+                    onRecheck = onRefresh,
+                    onReplayOnboarding = onReplayOnboarding,
+                    onCycleTheme = onCycleTheme,
+                    onOpenDebugTest = if (BuildConfig.DEBUG) {
+                        { destination = AppDestination.DEBUG_OVERLAY_TEST }
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
+
+        AppDestination.DEBUG_OVERLAY_TEST -> {
+            BackHandler { destination = AppDestination.SETTINGS }
+            LaunchedEffect(Unit) { onLoadInstalledApps() }
+            SecondaryScreenScaffold(
+                title = "Overlay test",
+                backContentDescription = "Back to Settings",
+                onBack = { destination = AppDestination.SETTINGS },
+            ) {
+                DebugLimitTestScreen(
+                    uiState = uiState,
+                    installedApps = installedApps,
+                    onSelectApp = onSelectDebugApp,
+                    onClearRule = onClearDebugApp,
+                    onOpenSettings = { destination = AppDestination.SETTINGS },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SecondaryScreenScaffold(
+    title: String,
+    backContentDescription: String,
+    onBack: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing),
+        ) {
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (useRail) {
-                    NavigationRail {
-                        NavigationRailItem(
-                            selected = selectedTab == FocusTab.MONITOR,
-                            onClick = { selectedTab = FocusTab.MONITOR },
-                            icon = {
-                                Icon(
-                                    imageVector = if (selectedTab == FocusTab.MONITOR) {
-                                        Icons.Rounded.QueryStats
-                                    } else {
-                                        Icons.Outlined.QueryStats
-                                    },
-                                    contentDescription = stringResource(R.string.nav_monitor),
-                                )
-                            },
-                            label = { Text(stringResource(R.string.nav_monitor)) },
-                            modifier = Modifier.testTag("rail_monitor"),
-                        )
-                        NavigationRailItem(
-                            selected = selectedTab == FocusTab.HEALTH,
-                            onClick = { selectedTab = FocusTab.HEALTH },
-                            icon = {
-                                BadgedBox(
-                                    badge = {
-                                        if (missingCount > 0) {
-                                            Badge { Text(missingCount.toString()) }
-                                        }
-                                    },
-                                ) {
-                                    Icon(
-                                        imageVector = if (selectedTab == FocusTab.HEALTH) {
-                                            Icons.Rounded.HealthAndSafety
-                                        } else {
-                                            Icons.Outlined.HealthAndSafety
-                                        },
-                                        contentDescription = stringResource(R.string.nav_health),
-                                    )
-                                }
-                            },
-                            label = { Text(stringResource(R.string.nav_health)) },
-                            modifier = Modifier.testTag("rail_health"),
-                        )
-                    }
-                }
-
-                when (selectedTab) {
-                    FocusTab.MONITOR -> MonitorScreen(
-                        uiState = uiState,
-                        onToggleMonitoring = onToggleMonitoring,
-                        onRefresh = onRefresh,
-                        onToggleShowProtected = onToggleShowProtected,
-                        onCycleTheme = onCycleTheme,
-                        onOpenPermissions = { selectedTab = FocusTab.HEALTH },
-                        onDismissBanner = onDismissBanner,
-                    )
-
-                    FocusTab.HEALTH -> PermissionHealthScreen(
-                        uiState = uiState,
-                        onOpenUsageAccess = onOpenUsageAccess,
-                        onOpenOverlay = onOpenOverlay,
-                        onOpenNotificationSettings = onOpenNotificationSettings,
-                        onOpenBatterySettings = onOpenBatterySettings,
-                        onRecheck = onRefresh,
-                        onReplayOnboarding = onReplayOnboarding,
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("secondary_back_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = backContentDescription,
                     )
                 }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+
+            Box(modifier = Modifier.weight(1f)) {
+                content()
             }
         }
     }

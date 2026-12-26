@@ -63,8 +63,8 @@ import com.example.domain.AppUsageItem
 import com.example.domain.DayWindowCalculator
 import com.example.ui.FocusUiState
 import com.example.ui.theme.LocalFocusSemanticColors
-import com.example.ui.theme.MonoMetricLarge
-import com.example.ui.theme.MonoMetricMedium
+import com.example.ui.theme.DaylightHeroNumber
+import com.example.ui.theme.DaylightTimeLabel
 import java.text.DateFormat
 import java.util.Date
 
@@ -292,7 +292,7 @@ fun MonitorScreen(
                                     )
                                     Text(
                                         text = DayWindowCalculator.formatDuration(engine.totalUsageTodayMs),
-                                        style = MonoMetricLarge,
+                                        style = DaylightHeroNumber,
                                         color = MaterialTheme.colorScheme.onBackground,
                                     )
                                 }
@@ -322,7 +322,7 @@ fun MonitorScreen(
                                             R.string.monitor_reset_countdown,
                                             DayWindowCalculator.formatCountdown(engine.millisUntilReset),
                                         ),
-                                        style = MonoMetricMedium,
+                                        style = DaylightTimeLabel,
                                         color = MaterialTheme.colorScheme.primary,
                                     )
                                 }
@@ -711,7 +711,7 @@ private fun UsageRowCard(
 
                 Text(
                     text = DayWindowCalculator.formatDuration(item.usageTodayMs),
-                    style = MonoMetricMedium,
+                    style = DaylightTimeLabel,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
             }

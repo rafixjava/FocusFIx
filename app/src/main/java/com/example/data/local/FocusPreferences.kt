@@ -26,6 +26,8 @@ data class StoredPreferences(
     val lastWallClockMs: Long = 0L,
     val lastElapsedMs: Long = 0L,
     val lastTimeZoneId: String = "",
+    val debugTestPackage: String? = null,
+    val debugTestLimitMs: Long = 0L,
 )
 
 enum class ThemeMode(val storageValue: String) {
@@ -49,6 +51,8 @@ class FocusPreferences(private val context: Context) {
         val LAST_WALL_CLOCK_MS = longPreferencesKey("last_wall_clock_ms")
         val LAST_ELAPSED_MS = longPreferencesKey("last_elapsed_ms")
         val LAST_TIME_ZONE_ID = stringPreferencesKey("last_time_zone_id")
+        val DEBUG_TEST_PACKAGE = stringPreferencesKey("debug_test_package")
+        val DEBUG_TEST_LIMIT_MS = longPreferencesKey("debug_test_limit_ms")
     }
 
     val preferencesFlow: Flow<StoredPreferences> = context.focusLockDataStore.data
@@ -68,6 +72,8 @@ class FocusPreferences(private val context: Context) {
                 lastWallClockMs = prefs[Keys.LAST_WALL_CLOCK_MS] ?: 0L,
                 lastElapsedMs = prefs[Keys.LAST_ELAPSED_MS] ?: 0L,
                 lastTimeZoneId = prefs[Keys.LAST_TIME_ZONE_ID] ?: "",
+                debugTestPackage = prefs[Keys.DEBUG_TEST_PACKAGE]?.takeIf { it.isNotBlank() },
+                debugTestLimitMs = prefs[Keys.DEBUG_TEST_LIMIT_MS] ?: 0L,
             )
         }
 
@@ -94,6 +100,18 @@ class FocusPreferences(private val context: Context) {
             prefs[Keys.LAST_WALL_CLOCK_MS] = wallClockMs
             prefs[Keys.LAST_ELAPSED_MS] = elapsedMs
             prefs[Keys.LAST_TIME_ZONE_ID] = timeZoneId
+        }
+    }
+
+    suspend fun setDebugTestRule(packageName: String?, limitMs: Long) {
+        context.focusLockDataStore.edit { prefs ->
+            if (packageName.isNullOrBlank() || limitMs <= 0L) {
+                prefs.remove(Keys.DEBUG_TEST_PACKAGE)
+                prefs.remove(Keys.DEBUG_TEST_LIMIT_MS)
+            } else {
+                prefs[Keys.DEBUG_TEST_PACKAGE] = packageName
+                prefs[Keys.DEBUG_TEST_LIMIT_MS] = limitMs
+            }
         }
     }
 

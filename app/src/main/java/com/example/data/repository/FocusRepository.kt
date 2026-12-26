@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.os.SystemClock
+import com.example.BuildConfig
 import com.example.data.local.DailyUsageDao
 import com.example.data.local.DailyUsageEntity
 import com.example.data.local.FocusPreferences
@@ -10,6 +11,8 @@ import com.example.data.system.InstalledAppsProvider
 import com.example.data.system.PermissionHealthChecker
 import com.example.data.system.UsageStatsCollector
 import com.example.domain.AppUsageItem
+import com.example.domain.BlockDecision
+import com.example.domain.BlockDecisionEngine
 import com.example.domain.ClockChangeType
 import com.example.domain.DayWindowCalculator
 import com.example.domain.MonitorEngineState
@@ -43,6 +46,9 @@ class FocusRepository(
     private val _permissionHealth = MutableStateFlow(permissionChecker.checkHealth())
     val permissionHealth: StateFlow<PermissionHealthState> = _permissionHealth.asStateFlow()
 
+    private val _blockDecision = MutableStateFlow<BlockDecision>(BlockDecision.Allow())
+    val blockDecision: StateFlow<BlockDecision> = _blockDecision.asStateFlow()
+
     val preferencesFlow: Flow<StoredPreferences> = preferences.preferencesFlow
 
     @Volatile
@@ -72,6 +78,19 @@ class FocusRepository(
 
     suspend fun setThemeMode(mode: ThemeMode) {
         preferences.setThemeMode(mode)
+    }
+
+    suspend fun setDebugTestRule(packageName: String?, limitMs: Long) {
+        preferences.setDebugTestRule(packageName, limitMs)
+        refreshUsageSnapshot(forcePersist = true)
+    }
+
+    private fun activeLimitsMs(prefs: StoredPreferences): Map<String, Long> {
+        return if (BuildConfig.DEBUG && !prefs.debugTestPackage.isNullOrBlank() && prefs.debugTestLimitMs > 0L) {
+            mapOf(prefs.debugTestPackage to prefs.debugTestLimitMs)
+        } else {
+            emptyMap()
+        }
     }
 
     suspend fun refreshUsageSnapshot(
@@ -122,6 +141,20 @@ class FocusRepository(
 
         val primaryPkg = snapshot?.primaryForegroundPackage
         val primaryLabel = primaryPkg?.let { installedAppsProvider.resolveLabel(it) }
+        val millisUntilReset = DayWindowCalculator.millisUntilReset(nowWallMs, zoneId)
+        val decision = BlockDecisionEngine.evaluate(
+            snapshot = snapshot,
+            limitsByPackageMs = activeLimitsMs(storedPrefs),
+            policy = policy,
+            isScreenInteractive = screenInteractive,
+            hasUsageAccess = health.hasUsageAccess,
+            hasOverlayPermission = health.hasOverlayPermission,
+            millisUntilReset = millisUntilReset,
+        )
+        _blockDecision.value = decision
+
+        val activeBlockedPkg = (decision as? BlockDecision.Block)?.packageName
+        val revokedWarning = (decision as? BlockDecision.Allow)?.revokedPermissionMessage
 
         val updated = MonitorEngineState(
             isServiceRunning = _engineState.value.isServiceRunning,
@@ -132,7 +165,7 @@ class FocusRepository(
             primaryForegroundLabel = primaryLabel,
             activeForegroundPackages = snapshot?.activeForegroundPackages ?: emptySet(),
             totalUsageTodayMs = snapshot?.totalUsageMs ?: 0L,
-            millisUntilReset = DayWindowCalculator.millisUntilReset(nowWallMs, zoneId),
+            millisUntilReset = millisUntilReset,
             eventCount = snapshot?.eventCount ?: 0,
             lastUpdatedEpochMs = nowWallMs,
             appUsages = items,
@@ -142,6 +175,8 @@ class FocusRepository(
             } else {
                 _engineState.value.lastClockAnomaly
             },
+            activeBlockedPackage = activeBlockedPkg,
+            revokedBlockingWarning = revokedWarning,
         )
         _engineState.value = updated
 

@@ -7,15 +7,19 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.local.StoredPreferences
 import com.example.data.local.ThemeMode
 import com.example.data.repository.FocusRepository
+import com.example.domain.InstalledAppInfo
 import com.example.domain.MonitorEngineState
 import com.example.domain.PermissionHealthState
 import com.example.service.FocusMonitorService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class FocusUiState(
     val preferences: StoredPreferences = StoredPreferences(),
@@ -35,6 +39,8 @@ class FocusViewModel(
     private val isReplayingOnboarding = MutableStateFlow(false)
     private val preferencesLoaded = MutableStateFlow(false)
     private val statusBannerMessage = MutableStateFlow<String?>(null)
+    private val _installedApps = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
+    val installedApps: StateFlow<List<InstalledAppInfo>> = _installedApps.asStateFlow()
 
     private val preferencesState: StateFlow<StoredPreferences> = repository.preferencesFlow
         .stateIn(
@@ -183,6 +189,32 @@ class FocusViewModel(
 
     fun openBatterySettings() {
         repository.permissionChecker.openBatteryOptimizationSettings()
+    }
+
+    fun loadInstalledApps() {
+        viewModelScope.launch {
+            val apps = withContext(Dispatchers.IO) {
+                repository.installedAppsProvider.getLaunchableApps()
+            }
+            _installedApps.value = apps
+        }
+    }
+
+    fun setDebugTestApp(context: Context, packageName: String, limitMs: Long) {
+        viewModelScope.launch {
+            repository.setDebugTestRule(packageName, limitMs)
+            val health = repository.refreshPermissionHealth()
+            if (health.hasUsageAccess && !repository.engineState.value.isServiceRunning) {
+                val started = FocusMonitorService.start(context.applicationContext)
+                repository.setMonitoringEnabled(started)
+            }
+        }
+    }
+
+    fun clearDebugTestApp() {
+        viewModelScope.launch {
+            repository.setDebugTestRule(null, 0L)
+        }
     }
 
     private data class ExtraUiBundle(

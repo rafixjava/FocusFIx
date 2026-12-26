@@ -51,4 +51,6 @@ data class MonitorEngineState(
     val appUsages: List<AppUsageItem> = emptyList(),
     val protectedCount: Int = 0,
     val lastClockAnomaly: ClockChangeType = ClockChangeType.NONE,
+    val activeBlockedPackage: String? = null,
+    val revokedBlockingWarning: String? = null,
 )
